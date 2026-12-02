@@ -7,6 +7,7 @@ Trusted Publishing, so the npm page shows provenance: which commit and workflow 
 package. Nothing to do when updating.
 
 ## 0.1.0 (2026-11-20)
+
 First release.
 
 - Lock / unlock, with drive battery level, charging state and low-battery alert
