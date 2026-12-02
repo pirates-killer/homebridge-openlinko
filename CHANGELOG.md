@@ -1,20 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (2026-12-02)
 
-Fixes from the first evening of driving with the plugin (Tiggo 7 CSH, 2026-11-20).
-
-- **Lock notifications said the opposite** ("was unlocked" when the car locked itself). The lock
-  now tells Home its target state before its current state, as the liftgate already did, so Home
-  never sees a lock "in progress the other way". The window and sunroof tiles do the same.
-- A request Home sends twice is still sent to the car once, and the log now says so (*"already on
-  its way, not sent again"*) instead of looking like two commands.
-- New option **Log what Home shows** (`logStates`, off by default): one log line per change of a
-  tile's state, to compare with the phone's notifications.
-- The car-at-home sensor checks OpenLinko's position every 30 s (was 60 s).
+No changes to the plugin itself. Releases are now published by GitHub Actions through npm
+Trusted Publishing, so the npm page shows provenance: which commit and workflow built the
+package. Nothing to do when updating.
 
 ## 0.1.0 (2026-11-20)
-
 First release.
 
 - Lock / unlock, with drive battery level, charging state and low-battery alert
@@ -36,3 +28,15 @@ First release.
 - Refusals explained in plain words (result-byte meanings from the CarLinko app), e.g. "a door is
   open (0x21)"; duplicate commands from Home are not re-sent, and a queued command is replaced by a
   newer one from the same tile
+
+### Also in 0.1.0
+Fixes from the first evening of driving with the plugin (Tiggo 7 CSH, 2026-11-20).
+
+- **Lock notifications said the opposite** ("was unlocked" when the car locked itself). The lock
+  now tells Home its target state before its current state, as the liftgate already did, so Home
+  never sees a lock "in progress the other way". The window and sunroof tiles do the same.
+- A request Home sends twice is still sent to the car once, and the log now says so (*"already on
+  its way, not sent again"*) instead of looking like two commands.
+- New option **Log what Home shows** (`logStates`, off by default): one log line per change of a
+  tile's state, to compare with the phone's notifications.
+- The car-at-home sensor checks OpenLinko's position every 30 s (was 60 s).
