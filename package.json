@@ -1,7 +1,7 @@
 {
   "name": "homebridge-openlinko",
   "displayName": "OpenLinko",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Apple Home for CarLinko cars (Chery, Jaecoo, Omoda) through your own OpenLinko dashboard: lock, A/C, windows, find car, battery and charging, car-at-home.",
   "license": "MIT",
   "author": "pirates-killer",
