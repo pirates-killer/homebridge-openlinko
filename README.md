@@ -54,8 +54,12 @@ never be able to start a car. The plugin keeps an allow-list of commands, and en
 1. A running **OpenLinko** server (any install: Pi, Docker, PC) that this Homebridge can reach.
    On the same machine that's `http://127.0.0.1:8088`.
 2. For remote commands: OpenLinko must be logged in with a CarLinko account that the car's T-Box
-   accepts. If commands fail with *"No operation permission"* (`0x44`), that account isn't on the
-   car's authorised list. See [OpenLinko #18](https://github.com/GodrezJr2/openlinko/issues/18).
+   accepts. *"No operation permission"* (`0x44`) has two causes: a CarLinko token that has gone
+   stale for controls after some days (it still reads fine), or an account that isn't on the car's
+   authorised list. The plugin handles the first by itself: on `0x44` it asks OpenLinko for one
+   fresh login and resends the command once. If it still gets `0x44`, the account isn't authorised.
+   See OpenLinko [#26](https://github.com/GodrezJr2/openlinko/issues/26) and
+   [#18](https://github.com/GodrezJr2/openlinko/issues/18).
    Read-only tiles work with any account.
 3. For **Car at home**: OpenLinko's car location feature, with `"location": true` in OpenLinko's `creds.json`.
 4. Homebridge 1.8+ or 2.x, Node.js 20+.
@@ -141,8 +145,8 @@ network to Wi-Fi clients on a satellite. You only need this while pairing.
   Home shows *"Locking…"* until the car confirms or its next status report agrees. If the car
   refuses, the tile goes back and the reason is logged in plain words, with the meanings the
   CarLinko app itself uses: *"Car refused: a door is open (0x21)"*, *"a door is unlocked; lock the car
-  first (0x22)"*, *"the car is moving (0x2A)"*. Permission errors keep OpenLinko's wording (*"No
-  operation permission"*).
+  first (0x22)"*, *"the car is moving (0x2A)"*. On *"No operation permission"* (`0x44`)
+  the plugin asks OpenLinko for a fresh CarLinko login and tries once more (see Requirements).
 - **Lock notifications:** many cars unlock themselves when put in P and lock themselves once
   moving (a Tiggo 7 CSH at about 17 km/h). Each is a real change, so Home notifies it: a stop
   where you get out and come back is about four notifications. Turn them off on the lock tile in

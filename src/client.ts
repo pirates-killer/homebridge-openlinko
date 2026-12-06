@@ -22,6 +22,11 @@ export class HttpError extends Error {
 const STREAM_IDLE_MS = 60_000;        // OpenLinko pings every 15 s; 60 s of silence = dead stream
 const BACKOFF_MS = [3_000, 6_000, 15_000, 30_000, 60_000];
 const CONTROL_GAP_MS = 3_000;         // minimum time between two commands to the car
+// 0x44 "no operation permission" usually means OpenLinko's CarLinko token has gone stale for
+// controls (it still reads fine, so OpenLinko never logs in again by itself; upstream issue #26).
+// We then ask OpenLinko for one fresh login and resend once. A login that still gets 0x44 means the
+// account really isn't on the car's T-Box, so don't log in again for a while.
+const RELOGIN_COOLDOWN_MS = 10 * 60_000;
 
 interface Slot {
   op: string;
@@ -42,6 +47,9 @@ export class OpenLinkoClient extends EventEmitter {
   private queue: Promise<unknown> = Promise.resolve();
   private lastControl = 0;
   private readonly slots = new Map<string, Slot>();
+  private lastRelogin = 0;
+  private reloginStill44 = false;
+  private reloginError: string | null = null;
   connected = false;
 
   constructor(url: string, private readonly password: string | undefined, private readonly log: Log) {
@@ -148,14 +156,39 @@ export class OpenLinkoClient extends EventEmitter {
         await new Promise((r) => setTimeout(r, wait));
       }
       entry.started = true;
-      this.lastControl = Date.now();
-      // OpenLinko waits up to 20 s for the car, plus CarLinko's own latency.
-      const res = await this.request('/api/control', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ data: entry.op }),
-      }, 45_000);
-      return (await res.json()) as ControlResult;
+      const first = await this.sendOnce(entry.op);
+      if (!isNoPermission(first)) {
+        return first;
+      }
+      if (Date.now() - this.lastRelogin < RELOGIN_COOLDOWN_MS) {
+        if (this.reloginError) {
+          return withReason(first, `No operation permission; the last fresh login failed (${this.reloginError}), `
+            + 'not trying again for a few minutes');
+        }
+        if (this.reloginStill44) {
+          return withReason(first, 'No operation permission, also right after a fresh login: '
+            + "this CarLinko account isn't authorised on the car's T-Box");
+        }
+      }
+      this.log.info('Car said 0x44 (no operation permission): asking OpenLinko for a fresh CarLinko login, then trying once more');
+      const err = await this.relogin();
+      this.reloginError = err;
+      this.reloginStill44 = false;
+      if (err) {
+        return withReason(first, `No operation permission, and the fresh login failed: ${err}`);
+      }
+      const wait2 = this.lastControl + CONTROL_GAP_MS - Date.now();
+      if (wait2 > 0) {
+        await new Promise((r) => setTimeout(r, wait2));
+      }
+      const second = await this.sendOnce(entry.op);
+      this.reloginStill44 = isNoPermission(second);
+      if (this.reloginStill44) {
+        return withReason(second, 'No operation permission, also right after a fresh login: '
+          + "this CarLinko account isn't authorised on the car's T-Box");
+      }
+      this.log.info('Fresh login worked: the command went through on the second try');
+      return second;
     };
     const p = this.queue.then(run, run);
     this.queue = p.catch(() => undefined);
@@ -169,6 +202,39 @@ export class OpenLinkoClient extends EventEmitter {
       }).catch(() => undefined);
     }
     return p;
+  }
+
+  /** POST one command to OpenLinko. It waits up to 20 s for the car, plus CarLinko's own latency. */
+  private async sendOnce(op: string): Promise<ControlResult> {
+    this.lastControl = Date.now();
+    const res = await this.request('/api/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: op }),
+    }, 45_000);
+    return (await res.json()) as ControlResult;
+  }
+
+  /**
+   * Ask OpenLinko to log in to CarLinko once (its dashboard "try now" button: guarded and capped per
+   * hour by OpenLinko itself). Returns null on success, else why it failed.
+   */
+  private async relogin(): Promise<string | null> {
+    this.lastRelogin = Date.now();
+    try {
+      const res = await this.request('/api/relogin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      }, 45_000);
+      const j = (await res.json()) as { ok?: boolean; error?: string | null };
+      return j.ok ? null : (j.error || 'OpenLinko did not say why');
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 404) {
+        return 'this OpenLinko has no /api/relogin (update it)';
+      }
+      return e instanceof Error ? e.message : String(e);
+    }
   }
 
   // ---- live stream ----
@@ -259,6 +325,15 @@ export class OpenLinkoClient extends EventEmitter {
       clearTimeout(idle);
     }
   }
+}
+
+/** The car gave a full 0x44 "no operation permission" verdict (nothing was actuated). */
+export function isNoPermission(r: ControlResult): boolean {
+  return !r.ok && String(r.code) === '0000' && String(r.result ?? '').toUpperCase() === '44';
+}
+
+function withReason(r: ControlResult, reason: string): ControlResult {
+  return { ...r, reason };
 }
 
 /** The data payload of one SSE event block, or null for comments/pings/retry lines. */
