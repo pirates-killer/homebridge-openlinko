@@ -49,6 +49,7 @@ export class OpenLinkoClient extends EventEmitter {
   private readonly slots = new Map<string, Slot>();
   private lastRelogin = 0;
   private reloginStill44 = false;
+  private reloginError: string | null = null;
   connected = false;
 
   constructor(url: string, private readonly password: string | undefined, private readonly log: Log) {
@@ -159,12 +160,20 @@ export class OpenLinkoClient extends EventEmitter {
       if (!isNoPermission(first)) {
         return first;
       }
-      if (this.reloginStill44 && Date.now() - this.lastRelogin < RELOGIN_COOLDOWN_MS) {
-        return withReason(first, 'No operation permission, also right after a fresh login: '
-          + "this CarLinko account isn't authorised on the car's T-Box");
+      if (Date.now() - this.lastRelogin < RELOGIN_COOLDOWN_MS) {
+        if (this.reloginError) {
+          return withReason(first, `No operation permission; the last fresh login failed (${this.reloginError}), `
+            + 'not trying again for a few minutes');
+        }
+        if (this.reloginStill44) {
+          return withReason(first, 'No operation permission, also right after a fresh login: '
+            + "this CarLinko account isn't authorised on the car's T-Box");
+        }
       }
       this.log.info('Car said 0x44 (no operation permission): asking OpenLinko for a fresh CarLinko login, then trying once more');
       const err = await this.relogin();
+      this.reloginError = err;
+      this.reloginStill44 = false;
       if (err) {
         return withReason(first, `No operation permission, and the fresh login failed: ${err}`);
       }

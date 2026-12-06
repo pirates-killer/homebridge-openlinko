@@ -222,13 +222,16 @@ test('0x44 again after the fresh login: says the account is not authorised, and 
 
 test('0x44 and the fresh login fails (or OpenLinko is too old): not resent, reason says why', async () => {
   for (const [mode, re] of [['fail', /code 1001/], ['missing', /no \/api\/relogin/]] as const) {
-    const f = await fakeOpenLinko({ replies: ['44'], relogin: mode });
+    const f = await fakeOpenLinko({ replies: ['44', '44'], relogin: mode });
     try {
       const c = new OpenLinkoClient(f.url, undefined, quiet);
       const r = await c.control('740200');
       assert.equal(r.ok, false);
       assert.match(r.reason ?? '', re);
       assert.deepEqual(f.sent, ['740200']);
+      const r2 = await c.control('740200');              // within the cooldown: no new login
+      assert.match(r2.reason ?? '', /last fresh login failed/);
+      assert.equal(f.relogins.length, mode === 'fail' ? 1 : 0);
     } finally {
       f.close();
     }
