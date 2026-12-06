@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **`0x44` "No operation permission" on a stale token is fixed by itself.** After some days,
+  OpenLinko's CarLinko token still reads fine but the car refuses commands with `0x44`, and
+  OpenLinko only logs in again on an expired token (OpenLinko #26). The plugin now asks OpenLinko
+  for one fresh login (its `/api/relogin`, the dashboard's "try now", guarded and capped per hour by
+  OpenLinko) and resends the command once. Nothing was actuated on `0x44`, so a resend can't double
+  a command. Still `0x44` after the fresh login: the log says the account isn't authorised on the
+  T-Box, and the plugin doesn't log in again for 10 minutes. The plugin still never talks to CarLinko.
+
 ## 0.1.1 (2026-12-02)
 
 No changes to the plugin itself. Releases are now published by GitHub Actions through npm

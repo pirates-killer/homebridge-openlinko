@@ -8,8 +8,9 @@ import type { Summary } from '../src/state.js';
 const quiet = { info() {}, warn() {}, error() {}, debug() {} };
 
 /** A tiny stand-in for OpenLinko's server: optional password gate, summary, stream, control. */
-function fakeOpenLinko(opts: { password?: string } = {}) {
+function fakeOpenLinko(opts: { password?: string; replies?: string[]; relogin?: 'ok' | 'fail' | 'missing' } = {}) {
   const sent: string[] = [];
+  const relogins: number[] = [];
   const streams: ServerResponse[] = [];
   const authed = (req: IncomingMessage) => !opts.password || (req.headers.cookie ?? '').includes('sid=good');
   const server = createServer((req, res) => {
@@ -40,16 +41,24 @@ function fakeOpenLinko(opts: { password?: string } = {}) {
       }
       if (req.url === '/api/control') {
         sent.push(JSON.parse(body).data);
-        return json(200, { ok: true, confirmed: true, code: '0000', result: '00' });
+        const r = opts.replies?.shift() ?? '00';
+        return json(200, r === '00'
+          ? { ok: true, confirmed: true, code: '0000', result: '00' }
+          : { ok: false, confirmed: false, code: '0000', result: r, reason: `refused 0x${r}` });
+      }
+      if (req.url === '/api/relogin' && opts.relogin !== 'missing') {
+        relogins.push(Date.now());
+        assert.equal(req.headers['content-type'], 'application/json');
+        return json(200, opts.relogin === 'fail' ? { ok: false, error: 'login failed: code 1001' } : { ok: true });
       }
       json(404, {});
     });
   });
-  return new Promise<{ url: string; sent: string[]; streams: ServerResponse[]; close: () => void }>((resolve) => {
+  return new Promise<{ url: string; sent: string[]; relogins: number[]; streams: ServerResponse[]; close: () => void }>((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const { port } = server.address() as AddressInfo;
       resolve({
-        url: `http://127.0.0.1:${port}/`, sent, streams,
+        url: `http://127.0.0.1:${port}/`, sent, relogins, streams,
         close: () => {
           streams.forEach((s) => s.destroy());
           server.closeAllConnections();
@@ -176,6 +185,64 @@ test('isQueued: true only for the same command in the same slot, until it has fi
     await p;
     await new Promise((r) => setImmediate(r));                  // the slot is released after the result
     assert.equal(c.isQueued('740500', 'windows'), false);
+  } finally {
+    f.close();
+  }
+});
+
+test('0x44 on a stale token: one fresh login through OpenLinko, then the command is resent once', async () => {
+  const f = await fakeOpenLinko({ replies: ['44', '00'] });
+  try {
+    const c = new OpenLinkoClient(f.url, undefined, quiet);
+    const r = await c.control('740200', 'lock');
+    assert.equal(r.ok, true);
+    assert.deepEqual(f.sent, ['740200', '740200']);
+    assert.equal(f.relogins.length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+test('0x44 again after the fresh login: says the account is not authorised, and no relogin loop', async () => {
+  const f = await fakeOpenLinko({ replies: ['44', '44', '44'] });
+  try {
+    const c = new OpenLinkoClient(f.url, undefined, quiet);
+    const r = await c.control('740200');
+    assert.equal(r.ok, false);
+    assert.match(r.reason ?? '', /also right after a fresh login/);
+    assert.deepEqual(f.sent, ['740200', '740200']);
+    const r2 = await c.control('740200');                 // within the cooldown: no new login
+    assert.match(r2.reason ?? '', /also right after a fresh login/);
+    assert.deepEqual(f.sent, ['740200', '740200', '740200']);
+    assert.equal(f.relogins.length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+test('0x44 and the fresh login fails (or OpenLinko is too old): not resent, reason says why', async () => {
+  for (const [mode, re] of [['fail', /code 1001/], ['missing', /no \/api\/relogin/]] as const) {
+    const f = await fakeOpenLinko({ replies: ['44'], relogin: mode });
+    try {
+      const c = new OpenLinkoClient(f.url, undefined, quiet);
+      const r = await c.control('740200');
+      assert.equal(r.ok, false);
+      assert.match(r.reason ?? '', re);
+      assert.deepEqual(f.sent, ['740200']);
+    } finally {
+      f.close();
+    }
+  }
+});
+
+test('other refusals are never retried and never trigger a login', async () => {
+  const f = await fakeOpenLinko({ replies: ['21'] });
+  try {
+    const c = new OpenLinkoClient(f.url, undefined, quiet);
+    const r = await c.control('740100');
+    assert.equal(r.result, '21');
+    assert.deepEqual(f.sent, ['740100']);
+    assert.equal(f.relogins.length, 0);
   } finally {
     f.close();
   }
