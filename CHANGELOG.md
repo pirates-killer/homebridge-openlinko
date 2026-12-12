@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.3 (2026-12-12)
+
+- **Read-only mode.** A new *Car controls* card at the top of the settings page has one switch,
+  **Allow car controls from Apple Home** (`readOnly` in `config.json`). Off: every tile still shows
+  the car's state, but the control characteristics lose their write permission, so no tap, Siri
+  request, scene or automation can reach the car, and the plugin refuses any command that still
+  arrives. Find is hidden while controls are off. Turning them back on restores the tiles as they
+  were.
+- **Whole-home commands are ignored** (`groupGuard`, on by default). Siri's "turn on everything" (or
+  a misheard request) switched on Find, Windows Vent and Sunroof Tilt together with every other
+  switch in the Home. Each car command now waits 1 s; when two or more car tiles get one at the
+  same moment, none is sent and the log says why. One tile at a time is never affected.
+- **Clearer `0x44` message.** Still `0x44` right after a fresh login no longer claims the account
+  isn't authorised on the T-Box. An account the CarLinko app could still use was refused from
+  OpenLinko until it had been used in the app once, so the message now says to do that, and that
+  the account may not be allowed only if the app is refused too.
+
 ## 0.1.2 (2026-12-06)
 
 - **`0x44` "No operation permission" on a stale token is fixed by itself.** After some days,

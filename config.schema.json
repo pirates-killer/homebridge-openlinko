@@ -177,10 +177,30 @@
         "type": "boolean",
         "default": false,
         "description": "Writes a log line each time a tile's state changes in Home (lock, doors, windows, A/C, charging...), with its time. Useful to compare with the notifications on your phone. Off by default: a drive can add dozens of lines."
+      },
+      "readOnly": {
+        "title": "Read-only mode (car controls off)",
+        "type": "boolean",
+        "default": false,
+        "description": "Home shows the car's state (lock, doors, windows, battery, charging, A/C, car at home), but no command can be sent to the car: not from a tap, Siri, a scene or an automation. The Find tile is hidden. Applies after the OpenLinko bridge restarts."
+      },
+      "groupGuard": {
+        "title": "Ignore whole-home commands",
+        "type": "boolean",
+        "default": true,
+        "description": "When two or more car tiles get a command at the same moment (Siri \"turn on everything\", or a misheard request), none is sent: a person taps one tile at a time. Each command waits 1 s for this check. Turn off only if a scene should run several car actions at once."
       }
     }
   },
   "layout": [
+    {
+      "type": "fieldset",
+      "title": "Car controls",
+      "items": [
+        "readOnly",
+        "groupGuard"
+      ]
+    },
     {
       "type": "fieldset",
       "title": "Tiles",

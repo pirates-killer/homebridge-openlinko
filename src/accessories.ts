@@ -72,13 +72,39 @@ export abstract class CarAccessory {
   }
 
   /**
+   * A characteristic Home can write to. In read-only mode it loses its write permission, so Home
+   * shows it as status only; otherwise the permission is put back (Homebridge restores the old
+   * permissions from its accessory cache, so both ways must be set on every start).
+   */
+  protected control<T extends Characteristic>(c: T, alwaysReadOnly = false): T {
+    const writes = new Set<string>([this.hap.Perms.PAIRED_WRITE, this.hap.Perms.TIMED_WRITE, this.hap.Perms.WRITE_RESPONSE]);
+    const perms = (c.props.perms ?? [this.hap.Perms.PAIRED_READ, this.hap.Perms.NOTIFY]).filter((p) => !writes.has(p));
+    if (!this.platform.readOnly && !alwaysReadOnly) {
+      perms.push(this.hap.Perms.PAIRED_WRITE);
+    }
+    c.setProps({ perms });
+    return c;
+  }
+
+  /**
    * Fire a command without blocking HomeKit (the car can take 20 s; Home shows "No Response"
    * after ~10 s). onDone gets the verdict; failures are logged with OpenLinko's own reason.
    * Home sometimes asks twice; the client then shares the first command instead of sending a
-   * second one, and the log says so rather than looking like two sends.
+   * second one, and the log says so rather than looking like two sends. Every command waits a
+   * moment in the platform's gate, which drops whole-home commands (see gate.ts).
    */
   protected send(op: string, what: string, onDone: (ok: boolean, confirmed: boolean) => void,
     slot = String(this.accessory.context.kind)): void {
+    if (this.platform.readOnly) {
+      this.platform.log.warn(`${this.label}: ${what} not sent: read-only mode is on in the plugin settings`);
+      setImmediate(() => onDone(false, false));
+      return;
+    }
+    this.platform.dispatch(this.accessory.UUID, this.label,
+      () => this.sendNow(op, what, onDone, slot), () => onDone(false, false));
+  }
+
+  private sendNow(op: string, what: string, onDone: (ok: boolean, confirmed: boolean) => void, slot: string): void {
     const dup = this.platform.client.isQueued(op, slot);
     this.platform.log.info(`${this.label}: ${what}${dup ? ' (already on its way, not sent again)' : ''}`);
     this.platform.client.control(op, slot).then(
@@ -119,7 +145,7 @@ export class LockAccessory extends CarAccessory {
     const { C } = this;
     this.lock = this.service(this.S.LockMechanism, label);
     this.lock.getCharacteristic(C.LockCurrentState).onGet(() => this.currentState(this.s));
-    this.lock.getCharacteristic(C.LockTargetState)
+    this.control(this.lock.getCharacteristic(C.LockTargetState))
       .onGet(() => this.targetState(this.s))
       .onSet((v) => this.setTarget(v));
     this.battery = this.service(this.S.Battery, `${platform.carName} Battery`);
@@ -211,11 +237,11 @@ export class ClimateAccessory extends CarAccessory {
     const max = caps?.max ?? 30.5;
     const step = caps?.step || 0.5;
     this.svc = this.service(this.S.HeaterCooler, label);
-    this.svc.getCharacteristic(C.Active)
+    this.control(this.svc.getCharacteristic(C.Active))
       .onGet(() => this.activeState(this.s))
       .onSet((v) => this.setActive(v));
     this.svc.getCharacteristic(C.CurrentHeaterCoolerState).onGet(() => this.coolerState(this.s));
-    this.svc.getCharacteristic(C.TargetHeaterCoolerState)
+    this.control(this.svc.getCharacteristic(C.TargetHeaterCoolerState))
       .updateValue(C.TargetHeaterCoolerState.COOL)   // value first, or HAP warns the default AUTO is invalid
       .setProps({ validValues: [C.TargetHeaterCoolerState.COOL] })
       .onGet(() => C.TargetHeaterCoolerState.COOL)
@@ -227,9 +253,7 @@ export class ClimateAccessory extends CarAccessory {
     thr.updateValue(this.setPoint);                     // HAP's default 10 is below the car's minimum
     thr.setProps({ minValue: min, maxValue: max, minStep: step });
     thr.onGet(() => this.temp(this.s)).onSet((v) => this.setTemp(v));
-    if (caps?.temp === false) {
-      thr.setProps({ perms: [this.hap.Perms.PAIRED_READ, this.hap.Perms.NOTIFY] });
-    }
+    this.control(thr, caps?.temp === false);
   }
 
   private actual(s: Summary): number | null {
@@ -308,7 +332,7 @@ export class FindAccessory extends CarAccessory {
   constructor(platform: OpenLinkoPlatform, accessory: PlatformAccessory, label: string) {
     super(platform, accessory, label);
     this.svc = this.service(this.S.Switch, label);
-    this.svc.getCharacteristic(this.C.On)
+    this.control(this.svc.getCharacteristic(this.C.On))
       .onGet(() => false)
       .onSet((v) => {
         if (v) {
@@ -339,7 +363,7 @@ abstract class OpenCloseAccessory extends CarAccessory {
     const { C } = this;
     this.svc = this.service(this.S.Window, label);
     this.svc.getCharacteristic(C.CurrentPosition).setProps({ minStep: 100 }).onGet(() => this.current(this.s));
-    this.svc.getCharacteristic(C.TargetPosition)
+    this.control(this.svc.getCharacteristic(C.TargetPosition))
       .setProps({ minStep: 100 })
       .onGet(() => this.targetPos(this.s))
       .onSet((v) => this.setTarget(Number(v) >= 50 ? 100 : 0));
@@ -423,7 +447,7 @@ export class ModeSwitchAccessory extends CarAccessory {
     private readonly m: { on: string; off: string; onWhat: string; offWhat: string; slot: string; isOn: (s: Summary) => boolean | null }) {
     super(platform, accessory, label);
     this.svc = this.service(this.S.Switch, label);
-    this.svc.getCharacteristic(this.C.On)
+    this.control(this.svc.getCharacteristic(this.C.On))
       .onGet(() => this.state(this.s))
       .onSet((v) => this.set(!!v));
   }
@@ -525,7 +549,7 @@ export class LiftgateAccessory extends CarAccessory {
     const { C } = this;
     this.svc = this.service(this.S.GarageDoorOpener, label);
     this.svc.getCharacteristic(C.CurrentDoorState).onGet(() => this.currentState(this.s));
-    this.svc.getCharacteristic(C.TargetDoorState)
+    this.control(this.svc.getCharacteristic(C.TargetDoorState))
       .onGet(() => this.targetState(this.s))
       .onSet((v) => this.setTarget(v));
     this.svc.getCharacteristic(C.ObstructionDetected).onGet(() => false);

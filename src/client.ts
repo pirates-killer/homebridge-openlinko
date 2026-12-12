@@ -27,6 +27,13 @@ const CONTROL_GAP_MS = 3_000;         // minimum time between two commands to th
 // We then ask OpenLinko for one fresh login and resend once. A login that still gets 0x44 means the
 // account really isn't on the car's T-Box, so don't log in again for a while.
 const RELOGIN_COOLDOWN_MS = 10 * 60_000;
+// Seen on a Tiggo 7 (2026-12-12): an account the car accepts in the CarLinko app got 0x44 from
+// OpenLinko even after fresh logins, and worked again once it had been used in the app. So don't
+// claim the account isn't allowed; say what helped.
+const NO_PERMISSION_AGAIN = 'No operation permission, also right after a fresh login. If the CarLinko app '
+  + 'can control the car with this same account, sign in to the app with it and send one command (OpenLinko '
+  + 'logs back in by itself afterwards), then try again. If the app is refused too, this account may not '
+  + 'control the car';
 
 interface Slot {
   op: string;
@@ -166,8 +173,7 @@ export class OpenLinkoClient extends EventEmitter {
             + 'not trying again for a few minutes');
         }
         if (this.reloginStill44) {
-          return withReason(first, 'No operation permission, also right after a fresh login: '
-            + "this CarLinko account isn't authorised on the car's T-Box");
+          return withReason(first, NO_PERMISSION_AGAIN);
         }
       }
       this.log.info('Car said 0x44 (no operation permission): asking OpenLinko for a fresh CarLinko login, then trying once more');
@@ -184,8 +190,7 @@ export class OpenLinkoClient extends EventEmitter {
       const second = await this.sendOnce(entry.op);
       this.reloginStill44 = isNoPermission(second);
       if (this.reloginStill44) {
-        return withReason(second, 'No operation permission, also right after a fresh login: '
-          + "this CarLinko account isn't authorised on the car's T-Box");
+        return withReason(second, NO_PERMISSION_AGAIN);
       }
       this.log.info('Fresh login worked: the command went through on the second try');
       return second;

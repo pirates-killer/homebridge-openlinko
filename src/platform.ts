@@ -8,6 +8,7 @@ import {
 } from './accessories.js';
 import { OpenLinkoClient } from './client.js';
 import { baseUrl } from './config.js';
+import { CommandGate } from './gate.js';
 import { PLATFORM_NAME, PLUGIN_NAME, PLUGIN_VERSION } from './settings.js';
 import type { Caps, Summary } from './state.js';
 
@@ -33,6 +34,10 @@ export interface OpenLinkoConfig extends PlatformConfig {
   lowBattery?: number;
   home?: { enabled?: boolean; lat?: number; lng?: number; radius?: number };
   logStates?: boolean;
+  /** Read-only mode: Home shows the car's state, but no command can be sent to the car. */
+  readOnly?: boolean;
+  /** Drop commands that hit two or more car tiles at once (Siri "turn on everything"). Default on. */
+  groupGuard?: boolean;
 }
 
 type Kind = 'lock' | 'charging' | 'climate' | 'find' | 'windows' | 'windowsVent' | 'windowSensors'
@@ -58,6 +63,8 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
   readonly defaultTemp: number;
   readonly lowBattery: number;
   readonly logStates: boolean;
+  readonly readOnly: boolean;
+  private readonly gate: CommandGate;
   model = '';
   serial = 'OpenLinko';
   summary: Summary = {};
@@ -77,6 +84,12 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
     this.defaultTemp = Number(config.defaultTemp) || 22;
     this.lowBattery = Number.isFinite(config.lowBattery) ? Number(config.lowBattery) : 20;
     this.logStates = config.logStates === true;
+    this.readOnly = config.readOnly === true;
+    this.gate = new CommandGate(config.groupGuard !== false, (labels, n) => this.log.warn(
+      `Ignored ${n} car commands that arrived at the same moment for ${labels.length} car tiles `
+      + `(${labels.join(', ')}). That is a whole-home command such as Siri "turn on everything", `
+      + 'not a tap, so nothing was sent to the car. To let a scene run several car actions, '
+      + 'turn off "Ignore whole-home commands" in the plugin settings.'));
     this.cachePath = join(api.user.storagePath(), 'homebridge-openlinko.json');
     api.on('didFinishLaunching', () => void this.setup());
     api.on('shutdown', () => this.client.stop());
@@ -94,6 +107,11 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
       throw new this.api.hap.HapStatusError(this.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     }
     return this.summary;
+  }
+
+  /** Every car command goes through here (see gate.ts). */
+  dispatch(tile: string, label: string, run: () => void, cancel: () => void): void {
+    this.gate.submit(tile, label, run, cancel);
   }
 
   private onSummary(s: Summary): void {
@@ -190,7 +208,7 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
     if (on(c.climate, true) && caps.ac?.switch) {
       want.set('climate', `${name} A/C`);
     }
-    if (on(c.find, true) && caps.find) {
+    if (on(c.find, true) && caps.find && !this.readOnly) {   // a button with no state: nothing to show read-only
       want.set('find', `Find ${name}`);
     }
     if (on(c.windows, true) && (caps.windows?.open || caps.windows?.close)) {
@@ -213,6 +231,9 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
     }
     if (on(c.doors, true)) {
       want.set('doors', `${name} Doors`);
+    }
+    if (this.readOnly) {
+      this.log.info('Read-only mode: Home shows the car\'s state, and no command can be sent to the car.');
     }
     const fence = this.fence();
     if (fence) {

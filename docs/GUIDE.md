@@ -189,6 +189,13 @@ only the latest one is sent.
 A/C to 22 degrees" · "Open the Tiggo windows" · "Turn on Tiggo Windows Vent" · "What's the Tiggo
 battery level?"
 
+**Whole-home commands are ignored.** *"Turn on everything"* (or a request Siri mishears) switches
+on every switch in the Home at once, including Find, Windows Vent and Sunroof Tilt. The plugin
+holds each car command for 1 s, and when two or more car tiles get a command together it sends
+none and logs why. One tile at a time always works. For a scene with several car actions, turn
+off **Ignore whole-home commands**. To rule out car commands completely, turn off **Allow car
+controls** (read-only mode).
+
 **Automation ideas** (Home app → Automation → +). Automations run on your home hub (Apple TV,
 HomePod or iPad).
 
@@ -216,7 +223,7 @@ a door is open (0x21)`.
 | `2A` | the car is moving | — |
 | `2B` | the bonnet is open | close it |
 | `35` | the boot isn't fully closed | close it |
-| `44` | no operation permission | usually a stale CarLinko token: the plugin gets OpenLinko a fresh login and resends once by itself. Still `44` after that: this account isn't on the car's own list (section 2) |
+| `44` | no operation permission | usually a stale CarLinko token: the plugin gets OpenLinko a fresh login and resends once by itself. Still `44` after that: if the CarLinko app controls the car with the same account, use the app with it once (one command), then retry; if the app is refused too, the account isn't on the car's own list (section 2) |
 | `4D` | maintenance mode is on | only lock and unlock work |
 | `66` | car control system error | try again later |
 | `75` | firmware update in progress | try again later |
@@ -249,7 +256,10 @@ command frame at all. That usually means an old OpenLinko that doesn't encrypt c
 | Tiles show **No Response** | OpenLinko unreachable for 5+ minutes | check OpenLinko is running; **Test connection** in settings |
 | *"the OpenLinko dashboard is password-protected"* in the log | OpenLinko has a dashboard password | enter it in settings |
 | A command fails with **`0x44`** once, then works | OpenLinko's token had gone stale; the plugin logged in again for it | nothing |
-| Every command: **`0x44`**, *"also right after a fresh login"* | the account isn't on the car's list | section 2 |
+| Every command: **`0x44`**, *"also right after a fresh login"*, but the app works with the same account | the car no longer takes this account's commands from OpenLinko; using it in the app once brought it back on a Tiggo 7 CSH | sign in to the CarLinko app with that account, send one command, try again (OpenLinko logs back in by itself) |
+| Every command: **`0x44`**, and the app is refused too | the account isn't on the car's list | section 2 |
+| *"Ignored N car commands that arrived at the same moment"* | Siri "turn on everything" or a misheard request | nothing; see section 8 |
+| A tap logs *"not sent: read-only mode is on"* | car controls are off in the settings | turn **Allow car controls** back on |
 | Commands: **`7404`** | OpenLinko too old (unencrypted commands) | update OpenLinko |
 | A command "sent (the car did not confirm yet)" | car asleep / weak signal | the tile follows once the car reports; retry if needed |
 | A tile doesn't change after you used the key fob | waits for the car's next report | normal; usually within a minute |

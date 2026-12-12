@@ -57,7 +57,9 @@ never be able to start a car. The plugin keeps an allow-list of commands, and en
    accepts. *"No operation permission"* (`0x44`) has two causes: a CarLinko token that has gone
    stale for controls after some days (it still reads fine), or an account that isn't on the car's
    authorised list. The plugin handles the first by itself: on `0x44` it asks OpenLinko for one
-   fresh login and resends the command once. If it still gets `0x44`, the account isn't authorised.
+   fresh login and resends the command once. If it still gets `0x44` but the CarLinko app controls
+   the car with the same account, sign in to the app with that account and send one command, then
+   try again (seen on a Tiggo 7 CSH). If the app is refused too, the account isn't authorised.
    See OpenLinko [#26](https://github.com/GodrezJr2/openlinko/issues/26) and
    [#18](https://github.com/GodrezJr2/openlinko/issues/18).
    Read-only tiles work with any account.
@@ -80,16 +82,19 @@ here can't affect your other accessories.
 
 ## Configuration
 
-Open the plugin's **Settings** in the Homebridge UI. You get a page with three parts:
+Open the plugin's **Settings** in the Homebridge UI. You get a page with four parts:
 
-1. **OpenLinko server.** IP address or host name, port, HTTPS (only if OpenLinko is behind an HTTPS
+1. **Car controls.** One switch turns all car controls off: a read-only car in Apple Home (see
+   *Read-only mode* below). A second one, on by default, ignores whole-home commands such as
+   Siri's *"turn on everything"*.
+2. **OpenLinko server.** IP address or host name, port, HTTPS (only if OpenLinko is behind an HTTPS
    proxy), and the dashboard password if you set one in OpenLinko. **Test connection** checks it
    and shows your car model, battery and last report time.
-2. **Car at home.** A map. Click it or drag the pin to set home, paste coordinates or a full
+3. **Car at home.** A map. Click it or drag the pin to set home, paste coordinates or a full
    Google / Apple Maps link, or press **Use the car's location**, which works well while the car is
    parked at home. The circle shows the radius. (Short `maps.app.goo.gl` links hide the coordinates:
    open one in a browser first, then paste the full address.)
-3. **Tiles.** The car name and which tiles to show.
+4. **Tiles.** The car name and which tiles to show.
 
 The equivalent `config.json`:
 
@@ -127,7 +132,28 @@ The equivalent `config.json`:
 | `home` | off | `lat`, `lng`, `radius` (m, min 50). Leaving needs 1.5 × radius, so the sensor doesn't flap at the edge |
 | `mapTileUrl` | OpenStreetMap | Settings-page map only. Another tile server: https, with `{z}`, `{x}`, `{y}`. You then follow its terms |
 | `mapAttribution` | none | The credit that other server requires, shown on the map |
+| `readOnly` | `false` | Read-only mode: Home shows the car's state, but no command can be sent (see below) |
+| `groupGuard` | `true` | Ignore whole-home commands: if two or more car tiles get a command at the same moment, none is sent |
 | `logStates` | `false` | Log each change of what Home shows (lock, doors, windows, A/C, charging), to compare with your phone's notifications |
+
+### Read-only mode
+
+With **Allow car controls** off (`"readOnly": true`), every tile still follows the car (lock,
+doors, windows, sunroof, liftgate, A/C, battery, charging, car at home), but Home can't change
+anything: the control characteristics lose their write permission, so taps, Siri, scenes and
+automations can't reach the car, and the plugin refuses any command that still arrives. The
+**Find** tile is hidden, since it has no state to show. It applies after the OpenLinko bridge
+restarts, and turning controls back on restores everything with the same tiles, rooms and names
+(Find comes back as a new tile).
+
+### Whole-home commands
+
+Siri's *"turn on everything"*, or a misheard request, switches on every switch in the Home at
+once, and Find, Windows Vent and Sunroof Tilt are switches. So each car command waits 1 s: if
+commands for two or more car tiles arrive together, none is sent and the log says why. Tapping
+one tile at a time is never affected, and several changes to one tile (A/C on plus a
+temperature) go through. A scene that should run several car actions at once needs
+`"groupGuard": false`.
 
 ### Pairing tip
 
