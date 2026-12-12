@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4 (2026-12-12)
+
+- The *Car controls* switches showed twice on the settings page: in the card at the top and again
+  in the form below it. They're now only in the card at the top (`readOnly` and `groupGuard` still
+  work in `config.json` as before).
+
 ## 0.1.3 (2026-12-12)
 
 - **Read-only mode.** A new *Car controls* card at the top of the settings page has one switch,

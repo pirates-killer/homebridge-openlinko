@@ -195,14 +195,6 @@
   "layout": [
     {
       "type": "fieldset",
-      "title": "Car controls",
-      "items": [
-        "readOnly",
-        "groupGuard"
-      ]
-    },
-    {
-      "type": "fieldset",
       "title": "Tiles",
       "description": "Only tiles your car supports are created, whatever is ticked here.",
       "items": [
