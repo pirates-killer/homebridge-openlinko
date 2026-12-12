@@ -49,6 +49,34 @@
     hb.fixScrollHeight();
   }
 
+  // ---- car controls card ----
+
+  function showMode(readOnly) {
+    const el = $('ol-mode');
+    el.textContent = readOnly ? '· read-only' : '· on';
+    el.className = 'ol-mode ' + (readOnly ? 'ro' : 'rw');
+  }
+
+  async function saveControls() {
+    const readOnly = !$('ol-controls').checked;
+    const guard = $('ol-group').checked;
+    await patch((c) => {
+      if (readOnly) {
+        c.readOnly = true;
+      } else {
+        delete c.readOnly;
+      }
+      if (guard) {
+        delete c.groupGuard;                       // on is the default
+      } else {
+        c.groupGuard = false;
+      }
+    });
+    showMode(readOnly);
+    say($('ol-controls-result'), 'Saved. Click Save below, then restart the OpenLinko bridge when Homebridge asks: '
+      + (readOnly ? 'after that, Home can only show the car.' : 'after that, Home can control the car again.'));
+  }
+
   // ---- connection card ----
 
   async function saveConnection() {
@@ -302,6 +330,10 @@
     $('ol-https').checked = https;
     $('ol-password').value = cfg.password || '';
 
+    $('ol-controls').checked = cfg.readOnly !== true;
+    $('ol-group').checked = cfg.groupGuard !== false;
+    showMode(cfg.readOnly === true);
+
     const home = cfg.home || {};
     $('ol-home-on').checked = home.enabled === true;
     $('ol-radius').value = home.radius || RADIUS.dflt;
@@ -322,6 +354,8 @@
       $(id).addEventListener('change', () => void saveConnection());
     }
     $('ol-test').addEventListener('click', () => void testConnection());
+    $('ol-controls').addEventListener('change', () => void saveControls());
+    $('ol-group').addEventListener('change', () => void saveControls());
     $('ol-home-on').addEventListener('change', () => void toggleHome());
     $('ol-paste-go').addEventListener('click', () => void usePasted());
     $('ol-paste').addEventListener('keydown', (e) => {

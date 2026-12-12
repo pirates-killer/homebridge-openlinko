@@ -203,13 +203,15 @@ test('0x44 on a stale token: one fresh login through OpenLinko, then the command
   }
 });
 
-test('0x44 again after the fresh login: says the account is not authorised, and no relogin loop', async () => {
+test('0x44 again after the fresh login: says to use the account in the CarLinko app once, and no relogin loop', async () => {
   const f = await fakeOpenLinko({ replies: ['44', '44', '44'] });
   try {
     const c = new OpenLinkoClient(f.url, undefined, quiet);
     const r = await c.control('740200');
     assert.equal(r.ok, false);
     assert.match(r.reason ?? '', /also right after a fresh login/);
+    assert.match(r.reason ?? '', /sign in to the app with it and send one command/);
+    assert.doesNotMatch(r.reason ?? '', /T-Box/);
     assert.deepEqual(f.sent, ['740200', '740200']);
     const r2 = await c.control('740200');                 // within the cooldown: no new login
     assert.match(r2.reason ?? '', /also right after a fresh login/);

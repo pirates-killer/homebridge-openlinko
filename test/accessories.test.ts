@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as hapNs from '@homebridge/hap-nodejs';
-import { LockAccessory, windowsVentSwitch } from '../src/accessories.js';
+import { ClimateAccessory, LockAccessory, windowsVentSwitch } from '../src/accessories.js';
+import { CommandGate } from '../src/gate.js';
 import type { OpenLinkoPlatform } from '../src/platform.js';
 import { OP, type ControlResult, type Summary } from '../src/state.js';
 
@@ -32,7 +33,7 @@ class FakeAccessory {
 }
 
 /** A platform stand-in. Its client shares a command that's already on its way, like the real one. */
-function fakePlatform(opts: { logStates?: boolean } = {}) {
+function fakePlatform(opts: { logStates?: boolean; readOnly?: boolean } = {}) {
   const lines: string[] = [];
   const sent: string[] = [];
   const slots = new Map<string, { op: string; p: Promise<ControlResult> }>();
@@ -63,7 +64,8 @@ function fakePlatform(opts: { logStates?: boolean } = {}) {
   };
   const platform = {
     api: { hap }, log, client, model: 'Test', serial: 'SN', version: '0.0.0', carName: 'Tiggo',
-    defaultTemp: 22, lowBattery: 20, logStates: !!opts.logStates, summary: {} as Summary,
+    defaultTemp: 22, lowBattery: 20, logStates: !!opts.logStates, readOnly: !!opts.readOnly, summary: {} as Summary,
+    dispatch: (_tile: string, _label: string, run: () => void) => run(),
     liveSummary(): Summary {
       return this.summary;
     },
@@ -137,4 +139,85 @@ test('a request Home sends twice goes to the car once, and the log says so', asy
     'Tiggo Windows Vent: vent the windows (already on its way, not sent again)',
     'Tiggo Windows Vent: vent the windows — done',
   ]);
+});
+
+// ---- read-only mode ----
+
+const W = hap.Perms.PAIRED_WRITE;
+
+test('read-only: control characteristics lose write permission; state still updates', () => {
+  const { platform } = fakePlatform({ readOnly: true });
+  const acc = new FakeAccessory('lock');
+  const lock = new LockAccessory(platform, acc as never, 'Tiggo');
+  const svc = acc.services.find((x) => x.UUID === hap.Service.LockMechanism.UUID)!;
+  assert.ok(!svc.getCharacteristic(C.LockTargetState).props.perms.includes(W));
+  lock.update({ unlocked: true });
+  assert.equal(svc.getCharacteristic(C.LockCurrentState).value, C.LockCurrentState.UNSECURED);
+});
+
+test('read-only off again: write permission comes back even if the cached tile had none', () => {
+  const { platform } = fakePlatform();
+  const acc = new FakeAccessory('lock');
+  const cached = new hap.Service.LockMechanism('Tiggo');
+  cached.getCharacteristic(C.LockTargetState).setProps({ perms: [hap.Perms.PAIRED_READ, hap.Perms.NOTIFY] });
+  acc.services.push(cached);                                  // as Homebridge restores it
+  new LockAccessory(platform, acc as never, 'Tiggo');
+  assert.ok(cached.getCharacteristic(C.LockTargetState).props.perms.includes(W));
+});
+
+test('read-only: a write that still arrives is not sent, and Home is put back', async () => {
+  const { platform, lines, sent } = fakePlatform({ readOnly: true });
+  const acc = new FakeAccessory('lock');
+  new LockAccessory(platform, acc as never, 'Tiggo');
+  const svc = acc.services.find((x) => x.UUID === hap.Service.LockMechanism.UUID)!;
+  // call the set handler directly, as if a write got past HAP's permission check
+  await (svc.getCharacteristic(C.LockTargetState) as unknown as { handleSetRequest: (v: unknown) => Promise<void> })
+    .handleSetRequest(C.LockTargetState.UNSECURED).catch(() => undefined);
+  await tick();
+  assert.deepEqual(sent, []);
+  assert.ok(lines.some((l) => /unlock not sent: read-only mode/.test(l)));
+});
+
+test('A/C temperature stays read-only when the car has no set-point, whatever the mode', () => {
+  const { platform } = fakePlatform();
+  const acc = new FakeAccessory('climate');
+  new ClimateAccessory(platform, acc as never, 'Tiggo A/C', { switch: true, temp: false });
+  const svc = acc.services.find((x) => x.UUID === hap.Service.HeaterCooler.UUID)!;
+  assert.ok(!svc.getCharacteristic(C.CoolingThresholdTemperature).props.perms.includes(W));
+  assert.ok(svc.getCharacteristic(C.Active).props.perms.includes(W));
+});
+
+// ---- whole-home command guard ----
+
+test('gate: commands for two or more tiles at once are all dropped', async () => {
+  const ran: string[] = [];
+  const cancelled: string[] = [];
+  let blocked: string[] = [];
+  const g = new CommandGate(true, (labels) => (blocked = labels), 20);
+  g.submit('a', 'Find', () => ran.push('find'), () => cancelled.push('find'));
+  g.submit('b', 'Vent', () => ran.push('vent'), () => cancelled.push('vent'));
+  g.submit('c', 'Tilt', () => ran.push('tilt'), () => cancelled.push('tilt'));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(ran, []);
+  assert.deepEqual(cancelled, ['find', 'vent', 'tilt']);
+  assert.deepEqual(blocked, ['Find', 'Vent', 'Tilt']);
+});
+
+test('gate: several writes to ONE tile (A/C on + temperature) go through, and a later tap is a new batch', async () => {
+  const ran: string[] = [];
+  const g = new CommandGate(true, () => assert.fail('nothing should be blocked'), 20);
+  g.submit('ac', 'A/C', () => ran.push('on'), () => undefined);
+  g.submit('ac', 'A/C', () => ran.push('temp'), () => undefined);
+  await new Promise((r) => setTimeout(r, 40));
+  g.submit('lock', 'Lock', () => ran.push('lock'), () => undefined);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(ran, ['on', 'temp', 'lock']);
+});
+
+test('gate off: commands run at once', () => {
+  const ran: string[] = [];
+  const g = new CommandGate(false, () => undefined, 20);
+  g.submit('a', 'A', () => ran.push('a'), () => undefined);
+  g.submit('b', 'B', () => ran.push('b'), () => undefined);
+  assert.deepEqual(ran, ['a', 'b']);
 });
