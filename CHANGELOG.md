@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.5 (2026-12-15)
+- New logo, shown in the README, the docs and a header at the top of the settings page (version, guide, GitHub, report a problem). `supports-hap` keyword for the Homebridge UI.
+
 ## 0.1.4 (2026-12-12)
 
 - The *Car controls* switches showed twice on the settings page: in the card at the top and again

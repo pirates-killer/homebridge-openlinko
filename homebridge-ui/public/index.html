@@ -1,5 +1,13 @@
-<link rel="stylesheet" href="vendor/leaflet.css?v=0.1.4">
+<link rel="stylesheet" href="vendor/leaflet.css?v=0.1.5">
 <style>
+  .ol-brand { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; padding: .2rem 0 .9rem; margin-bottom: .9rem; border-bottom: 1px solid rgba(127, 127, 127, .25); }
+  .ol-brand img { width: 3rem; height: 3rem; border-radius: .7rem; box-shadow: 0 2px 8px rgba(0, 0, 0, .18); flex: 0 0 auto; }
+  .ol-brand-text { flex: 1 1 12rem; min-width: 0; }
+  .ol-brand-name { font-size: 1.2rem; font-weight: 600; line-height: 1.2; }
+  .ol-brand-ver { font-size: .75rem; font-weight: 500; opacity: .6; margin-left: .35rem; }
+  .ol-brand-trust { font-size: .8rem; opacity: .7; }
+  .ol-brand-links { font-size: .85rem; display: flex; gap: .9rem; flex-wrap: wrap; }
+  .ol-brand-links a { white-space: nowrap; }
   .ol-card { border: 1px solid rgba(127, 127, 127, .3); border-radius: .5rem; padding: 1rem; margin-bottom: 1rem; }
   .ol-card h5 { margin: 0 0 .25rem; }
   .ol-hint { font-size: .85rem; opacity: .75; margin-bottom: .75rem; }
@@ -23,6 +31,29 @@
   .ol-mode.ro { color: #fd7e14; }
   .ol-mode.rw { color: #28a745; }
 </style>
+
+<div class="ol-brand">
+  <img src="logo.svg" alt="">
+  <div class="ol-brand-text">
+    <div class="ol-brand-name">OpenLinko<span class="ol-brand-ver" id="ol-brand-ver"></span></div>
+    <div class="ol-brand-trust">Talks only to your own OpenLinko · open source</div>
+  </div>
+  <div class="ol-brand-links">
+    <a href="https://github.com/pirates-killer/homebridge-openlinko/blob/main/docs/GUIDE.md" target="_blank" rel="noopener">Guide</a>
+    <a href="https://github.com/pirates-killer/homebridge-openlinko" target="_blank" rel="noopener">GitHub</a>
+    <a href="https://github.com/pirates-killer/homebridge-openlinko/issues" target="_blank" rel="noopener">Report a problem</a>
+  </div>
+</div>
+<script>
+  (function () {
+    var show = function () {
+      var p = window.homebridge && window.homebridge.plugin;
+      if (p && p.installedVersion) {document.getElementById('ol-brand-ver').textContent = 'v' + p.installedVersion;}
+    };
+    show();
+    if (window.homebridge && window.homebridge.addEventListener) {window.homebridge.addEventListener('ready', show);}
+  })();
+</script>
 
 <div class="ol-card">
   <h5>Car controls <span id="ol-mode" class="ol-mode"></span></h5>
@@ -82,5 +113,5 @@
   <div id="ol-home-result" class="ol-result"></div>
 </div>
 
-<script src="vendor/leaflet.js?v=0.1.4"></script>
-<script src="app.js?v=0.1.4"></script>
+<script src="vendor/leaflet.js?v=0.1.5"></script>
+<script src="app.js?v=0.1.5"></script>
