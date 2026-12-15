@@ -37,4 +37,11 @@ jobs:
       - if: steps.check.outputs.skip != 'true'
         run: npm ci
       - if: steps.check.outputs.skip != 'true'
-        run: npm publish --access public
+        # pre-releases (1.2.0-beta.3) go out under their own tag ("beta"), everything else as latest
+        run: |
+          v="$(node -p 'require("./package.json").version')"
+          case "$v" in
+            *-*) tag="${v#*-}"; tag="${tag%%.*}" ;;
+            *) tag=latest ;;
+          esac
+          npm publish --access public --tag "$tag"
