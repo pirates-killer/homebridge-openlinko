@@ -27,7 +27,8 @@
     "tiggo",
     "car",
     "ev",
-    "phev"
+    "phev",
+    "supports-hap"
   ],
   "files": [
     "dist",

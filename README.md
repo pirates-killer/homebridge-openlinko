@@ -1,7 +1,20 @@
-# homebridge-openlinko
+<p align="center">
+  <img src="https://raw.githubusercontent.com/pirates-killer/homebridge-openlinko/main/assets/icon-512.png" width="128" height="128" alt="OpenLinko logo">
+</p>
 
-[![npm](https://img.shields.io/npm/v/homebridge-openlinko)](https://www.npmjs.com/package/homebridge-openlinko)
-[![build](https://github.com/pirates-killer/homebridge-openlinko/actions/workflows/build.yml/badge.svg)](https://github.com/pirates-killer/homebridge-openlinko/actions/workflows/build.yml)
+<h1 align="center">OpenLinko for Homebridge</h1>
+
+<p align="center">Your CarLinko car (Chery, Jaecoo, Omoda) in Apple Home, through your own OpenLinko dashboard.</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/homebridge-openlinko"><img src="https://img.shields.io/npm/v/homebridge-openlinko?label=npm&color=d9480f" alt="npm version"></a>
+  <a href="https://www.npmjs.com/package/homebridge-openlinko"><img src="https://img.shields.io/npm/dt/homebridge-openlinko?color=d9480f" alt="downloads"></a>
+  <a href="https://github.com/pirates-killer/homebridge-openlinko/actions/workflows/build.yml"><img src="https://github.com/pirates-killer/homebridge-openlinko/actions/workflows/build.yml/badge.svg" alt="build"></a>
+  <img src="https://img.shields.io/badge/homebridge-1.8%20%7C%202.x-491F59" alt="Homebridge 1.8 and 2.x">
+  <a href="https://github.com/pirates-killer/homebridge-openlinko/blob/main/LICENSE"><img src="https://img.shields.io/github/license/pirates-killer/homebridge-openlinko" alt="license"></a>
+</p>
+
+<p align="center"><b><a href="https://github.com/pirates-killer/homebridge-openlinko/blob/main/docs/GUIDE.md">Guide</a></b> · <a href="https://github.com/pirates-killer/homebridge-openlinko/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/pirates-killer/homebridge-openlinko/issues">Report a problem</a></p>
 
 Apple Home for **CarLinko** cars (Chery, Jaecoo, Omoda and other Chery-group models), through your
 own [OpenLinko](https://github.com/GodrezJr2/openlinko) dashboard.
