@@ -33,6 +33,42 @@ export interface Caps {
   plate?: string;
 }
 
+const CAP_FIELDS = ['lock', 'windows', 'sunroof', 'liftgate', 'trunk', 'find', 'ac'] as const;
+type CapField = (typeof CAP_FIELDS)[number];
+
+/** Since when a capability is missing from OpenLinko's answers, and in how many of them. */
+export type MissingCaps = Partial<Record<CapField, { since: number; times: number }>>;
+
+/** A capability is only given up after this many answers without it, spread over at least this long. */
+export const GIVE_UP_TIMES = 3;
+export const GIVE_UP_MS = 3 * 24 * 3600_000;
+
+function has(caps: Caps, f: CapField): boolean {
+  const v = caps[f];
+  return typeof v === 'object' && v !== null ? Object.values(v).some((x) => x === true) : v === true;
+}
+
+/**
+ * The capabilities to go by. Removing a tile costs its room, scenes and automations, so when the car
+ * could do something before and one answer leaves it out, the earlier answer still counts for now.
+ */
+export function settleCaps(before: Caps | undefined, now: Caps, missing: MissingCaps = {}, t = Date.now()): { caps: Caps; missing: MissingCaps } {
+  const caps: Caps = { ...now };
+  const still: MissingCaps = {};
+  for (const f of CAP_FIELDS) {
+    if (!before || !has(before, f) || has(now, f)) {
+      continue;
+    }
+    const m = { since: missing[f]?.since ?? t, times: (missing[f]?.times ?? 0) + 1 };
+    if (m.times >= GIVE_UP_TIMES && t - m.since >= GIVE_UP_MS) {
+      continue;
+    }
+    still[f] = m;
+    Object.assign(caps, { [f]: before[f] });
+  }
+  return { caps, missing: still };
+}
+
 /** GET /api/location (OpenLinko's opt-in car location feature). */
 export interface Location {
   enabled?: boolean;
@@ -159,6 +195,11 @@ export function sunroofState(s: Summary['sunroof']): RoofState | null {
     return 'open';
   }
   return null;
+}
+
+/** Charging now? null = unknown. */
+export function isCharging(s: Summary): boolean | null {
+  return typeof s.charging?.active === 'boolean' ? s.charging.active : null;
 }
 
 /** Door bitmask (bits 0-3 = the four doors). null = unknown. */

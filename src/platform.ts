@@ -6,11 +6,11 @@ import {
   CarAccessory, ChargingAccessory, ClimateAccessory, DoorsAccessory, FindAccessory, LiftgateAccessory, LockAccessory,
   PresenceAccessory, SunroofAccessory, WindowStatusAccessory, WindowsAccessory, sunroofTiltSwitch, windowsVentSwitch,
 } from './accessories.js';
-import { OpenLinkoClient } from './client.js';
+import { OpenLinkoClient, errText } from './client.js';
 import { baseUrl } from './config.js';
 import { CommandGate } from './gate.js';
 import { PLATFORM_NAME, PLUGIN_NAME, PLUGIN_VERSION } from './settings.js';
-import type { Caps, Summary } from './state.js';
+import { settleCaps, type Caps, type MissingCaps, type Summary } from './state.js';
 
 export interface OpenLinkoConfig extends PlatformConfig {
   host?: string;
@@ -47,13 +47,14 @@ interface Cache {
   key?: string;
   model?: string;
   caps?: Caps;
+  missing?: MissingCaps;
 }
 
 const UNREACHABLE_MS = 5 * 60_000;   // OpenLinko silent this long (stream down, polls failing) -> "No Response"
 const POLL_MS = 60_000;              // fallback poll while the stream is down
 const LOCATION_MS = 30_000;          // /api/location is a local DB read on the OpenLinko side; the car-at-home
                                      // sensor then follows a new fix within ~30 s instead of up to a minute
-const RETRY_SETUP_MS = 60_000;
+const RETRY_SETUP_MS = [10_000, 30_000, 60_000, 120_000, 300_000];
 
 export class OpenLinkoPlatform implements DynamicPlatformPlugin {
   readonly client: OpenLinkoClient;
@@ -76,11 +77,16 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
   private readonly cachePath: string;
   private refreshTimer?: NodeJS.Timeout;
   private warnedGuard = false;
+  private stopped = false;
+  private setupTries = 0;
+  private setupError = '';
+  private toldAway = false;
+  private readonly timers = new Set<NodeJS.Timeout>();
 
   constructor(readonly log: Logging, readonly config: OpenLinkoConfig, readonly api: API) {
     this.url = baseUrl(config);
-    this.client = new OpenLinkoClient(this.url, config.password || undefined, log);
-    this.carName = (config.carName || 'Car').trim();
+    this.client = new OpenLinkoClient(this.url, config.password ? String(config.password) : undefined, log);
+    this.carName = String(config.carName || '').trim() || 'Car';
     this.defaultTemp = Number(config.defaultTemp) || 22;
     this.lowBattery = Number.isFinite(config.lowBattery) ? Number(config.lowBattery) : 20;
     this.logStates = config.logStates === true;
@@ -91,8 +97,57 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
       + 'not a tap, so nothing was sent to the car. To let a scene run several car actions, '
       + 'turn off "Ignore whole-home commands" in the plugin settings.'));
     this.cachePath = join(api.user.storagePath(), 'homebridge-openlinko.json');
-    api.on('didFinishLaunching', () => void this.setup());
-    api.on('shutdown', () => this.client.stop());
+    api.on('didFinishLaunching', () => {
+      for (const acc of this.cached.values()) {
+        this.hold(acc);
+      }
+      this.trySetup();
+    });
+    api.on('shutdown', () => this.stop());
+  }
+
+  private stop(): void {
+    this.stopped = true;
+    this.client.stop();
+    clearTimeout(this.refreshTimer);
+    for (const t of this.timers) {
+      clearInterval(t);
+    }
+    this.timers.clear();
+  }
+
+  private every(ms: number, run: () => void): void {
+    this.timers.add(setInterval(run, ms));
+  }
+
+  /**
+   * Tiles from the last run, until OpenLinko has answered: "No Response", instead of the state from last
+   * time and taps that seem to work. The real handlers take over in buildAccessories.
+   */
+  private hold(acc: PlatformAccessory): void {
+    const { Service, Characteristic, Perms, HapStatusError, HAPStatus } = this.api.hap;
+    const away = () => new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    const names = new Set<string>([Characteristic.Name.UUID, Characteristic.ConfiguredName.UUID]);
+    for (const svc of acc.services) {
+      if (svc.UUID === Service.AccessoryInformation.UUID) {
+        continue;
+      }
+      for (const c of svc.characteristics) {
+        if (names.has(c.UUID)) {
+          continue;
+        }
+        if (c.props.perms.includes(Perms.PAIRED_READ)) {
+          c.onGet(() => {
+            throw away();
+          });
+        }
+        if (c.props.perms.includes(Perms.PAIRED_WRITE)) {
+          c.onSet(() => {
+            throw away();
+          });
+        }
+      }
+    }
   }
 
   configureAccessory(accessory: PlatformAccessory): void {
@@ -101,9 +156,14 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
 
   // ---- data ----
 
+  /** False before OpenLinko's first answer, and when it has been silent for too long. */
+  get reachable(): boolean {
+    return this.haveData && (this.client.connected || Date.now() - this.lastOk <= UNREACHABLE_MS);
+  }
+
   /** Latest summary for onGet; throws "No Response" while OpenLinko can't be reached. */
   liveSummary(): Summary {
-    if (!this.haveData || (!this.client.connected && Date.now() - this.lastOk > UNREACHABLE_MS)) {
+    if (!this.reachable) {
       throw new this.api.hap.HapStatusError(this.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     }
     return this.summary;
@@ -115,6 +175,10 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
   }
 
   private onSummary(s: Summary): void {
+    if (typeof s !== 'object' || s === null) {
+      return;
+    }
+    this.toldAway = false;
     this.summary = s;
     this.haveData = true;
     this.lastOk = Date.now();
@@ -128,7 +192,7 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
       try {
         h.update(s);
       } catch (e) {
-        this.log.debug(`update failed: ${e instanceof Error ? e.message : String(e)}`);
+        this.log.debug(`update failed: ${errText(e)}`);
       }
     }
   }
@@ -137,7 +201,7 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
   refreshSoon(): void {
     clearTimeout(this.refreshTimer);
     this.refreshTimer = setTimeout(() => {
-      this.client.summary().then((s) => this.onSummary(s), () => undefined);
+      this.client.summary().then((s) => this.onSummary(s)).catch(() => undefined);
     }, 10_000);
   }
 
@@ -155,26 +219,48 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
     try {
       writeFileSync(this.cachePath, JSON.stringify(c, null, 2));
     } catch (e) {
-      this.log.debug(`could not write ${this.cachePath}: ${e instanceof Error ? e.message : String(e)}`);
+      this.log.debug(`could not write ${this.cachePath}: ${errText(e)}`);
     }
   }
 
+  private trySetup(): void {
+    this.setup().catch((e: unknown) => this.log.error(`Setting up the car tiles failed: ${errText(e)}`));
+  }
+
   private async setup(): Promise<void> {
+    if (this.stopped) {
+      return;
+    }
     let cache = this.readCache();
     try {
-      const [caps, summary] = await Promise.all([this.client.caps(), this.client.summary()]);
-      const vin = summary.vehicle?.vin || caps.plate || 'car';
-      // A stable, non-reversible id: the VIN itself never leaves OpenLinko through this plugin.
-      cache = { key: createHash('sha256').update('openlinko:' + vin).digest('hex').slice(0, 16), model: summary.vehicle?.model, caps };
+      const [answer, summary] = await Promise.all([this.client.caps(), this.client.summary()]);
+      const { caps, missing } = settleCaps(cache.caps, answer, cache.missing);
+      if (Object.keys(missing).length) {
+        this.log.warn(`OpenLinko no longer lists something this car could do (${Object.keys(missing).join(', ')}). `
+          + 'Its tiles stay for now, in case it is a passing problem. They are removed when it is still missing in a few days, '
+          + 'at a restart of Homebridge; or turn them off in the plugin settings.');
+      }
+      // A stable, non-reversible id: the VIN itself never leaves OpenLinko through this plugin. Once chosen it
+      // stays: an answer without the VIN must not cost the tiles their rooms and automations.
+      const vin = summary.vehicle?.vin || answer.plate || 'car';
+      const key = cache.key ?? this.cachedKey() ?? createHash('sha256').update('openlinko:' + vin).digest('hex').slice(0, 16);
+      cache = { key, model: summary.vehicle?.model ?? cache.model, caps, missing };
       this.writeCache(cache);
       this.onSummary(summary);
       this.log.info(`Connected to OpenLinko: ${summary.vehicle?.model ?? 'car'}, battery ${summary.battery ?? '?'}%`);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = errText(e);
       if (!cache.caps) {
-        this.log.error(`Can't reach OpenLinko (${msg}). Retrying in 60 s. Is the dashboard running at ${this.url}?`);
+        const wait = RETRY_SETUP_MS[Math.min(this.setupTries++, RETRY_SETUP_MS.length - 1)];
+        // once per problem: it can last a whole night
+        this.log[msg === this.setupError ? 'debug' : 'error'](`Can't reach OpenLinko (${msg}). Is the dashboard running at ${this.url}? Trying again by itself.`);
+        this.setupError = msg;
         // keep restored accessories as they are (showing No Response) until OpenLinko answers
-        setTimeout(() => void this.setup(), RETRY_SETUP_MS);
+        const t = setTimeout(() => {
+          this.timers.delete(t);
+          this.trySetup();
+        }, wait);
+        this.timers.add(t);
         return;
       }
       this.log.warn(`OpenLinko isn't answering yet (${msg}); using the car's saved capabilities.`);
@@ -182,16 +268,33 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
     this.model = cache.model ?? '';
     this.serial = `OL-${cache.key?.slice(0, 8) ?? '0'}`;
     await this.buildAccessories(cache.key ?? 'car', cache.caps ?? {});
+    if (this.stopped) {
+      return;
+    }
     this.client.on('summary', (s: Summary) => this.onSummary(s));
     this.client.on('connected', () => this.log.debug('OpenLinko stream connected'));
     this.client.start();
-    setInterval(() => {
+    this.every(POLL_MS, () => {
+      if (!this.reachable && !this.toldAway) {
+        this.toldAway = true;
+        this.handlers.forEach((h) => h.unavailable());
+      }
       if (!this.client.connected) {
-        this.client.summary().then((s) => this.onSummary(s), (e: unknown) => {
-          this.log.debug(`poll failed: ${e instanceof Error ? e.message : String(e)}`);
+        this.client.summary().then((s) => this.onSummary(s)).catch((e: unknown) => {
+          this.log.debug(`poll failed: ${errText(e)}`);
         });
       }
-    }, POLL_MS);
+    });
+  }
+
+  /** The id the tiles were made with, should the plugin's own file be gone. */
+  private cachedKey(): string | undefined {
+    for (const a of this.cached.values()) {
+      if (typeof a.context.key === 'string') {
+        return a.context.key;
+      }
+    }
+    return undefined;
   }
 
   private async buildAccessories(key: string, caps: Caps): Promise<void> {
@@ -238,7 +341,7 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
     const fence = this.fence();
     if (fence) {
       const loc = await this.client.location().catch(() => undefined);
-      if (loc === null) {
+      if (loc === null && !this.cached.has(this.uuid(key, 'home'))) {
         this.log.warn('"Car at home" needs an OpenLinko with the car location feature (/api/location); skipping it.');
       } else {
         if (loc && !loc.enabled) {
@@ -250,7 +353,7 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
 
     const keep = new Set<string>();
     for (const [kind, label] of want) {
-      const uuid = this.api.hap.uuid.generate(`${PLUGIN_NAME}:${key}:${kind}`);
+      const uuid = this.uuid(key, kind);
       keep.add(uuid);
       let acc = this.cached.get(uuid);
       if (!acc) {
@@ -260,11 +363,16 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
         this.log.info(`Added ${label}`);
       }
       acc.context.kind = kind;
+      acc.context.key = key;
       const h = this.handler(kind, acc, label, caps, fence);
       this.handlers.push(h);
       if (h instanceof PresenceAccessory) {
         this.presence = h;
       }
+    }
+    // a mistake in the home position is no reason to lose the tile: it shows "No Response" until it is corrected
+    if (c.home?.enabled && !fence) {
+      keep.add(this.uuid(key, 'home'));
     }
     const stale = [...this.cached.values()].filter((a) => !keep.has(a.UUID));
     if (stale.length) {
@@ -275,10 +383,17 @@ export class OpenLinkoPlatform implements DynamicPlatformPlugin {
       this.onSummary(this.summary);
     }
     if (this.presence) {
-      const tick = () => this.client.location().then((l) => l && this.presence?.updateLocation(l), () => undefined);
-      void tick();
-      setInterval(tick, LOCATION_MS);
+      const tick = () => {
+        this.client.location().then((l) => (l ? this.presence?.updateLocation(l) : this.presence?.show()))
+          .catch(() => this.presence?.show());
+      };
+      tick();
+      this.every(LOCATION_MS, tick);
     }
+  }
+
+  private uuid(key: string, kind: Kind): string {
+    return this.api.hap.uuid.generate(`${PLUGIN_NAME}:${key}:${kind}`);
   }
 
   private fence(): { lat: number; lng: number; radius: number } | null {

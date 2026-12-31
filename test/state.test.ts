@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  OP, Pending, anyDoorOpen, anyWindowOpen, atHome, decodeSetPoint, haversineM, isAllowedOp, snapTemp,
+  OP, Pending, anyDoorOpen, anyWindowOpen, atHome, decodeSetPoint, haversineM, isAllowedOp, settleCaps, snapTemp,
   sunroofState, tempOp, windowOpen, windowsVented,
 } from '../src/state.js';
 
@@ -120,4 +120,24 @@ test('refusal bytes get the meaning from the CarLinko app', async () => {
   // ...and frame rejections (bare 74RR) stay OpenLinko's
   assert.equal(controlError({ ok: false, result: '04', reason: 'Car control system error (0x04)' }), 'Car control system error (0x04)');
   assert.equal(controlError({ ok: false, error: 'boom' }), 'boom');
+});
+
+test('settleCaps: one answer without a capability does not remove its tiles', () => {
+  const full = { lock: true, find: true, ac: { switch: true, min: 16 }, windows: { open: true, close: true } };
+  const day = 24 * 3600_000;
+  const first = settleCaps(full, { lock: true }, {}, 0);
+  assert.deepEqual(first.caps, full);
+  assert.deepEqual(Object.keys(first.missing).sort(), ['ac', 'find', 'windows']);
+  // many answers within a short time are still one problem
+  let r = first;
+  for (let i = 1; i < 10; i++) {
+    r = settleCaps(r.caps, { lock: true }, r.missing, i * 60_000);
+  }
+  assert.equal(r.caps.find, true);
+  // back again: as if nothing had happened
+  assert.deepEqual(settleCaps(r.caps, full, r.missing, day).missing, {});
+  // still missing days later: then it is really gone
+  assert.deepEqual(settleCaps(r.caps, { lock: true }, r.missing, 4 * day), { caps: { lock: true }, missing: {} });
+  // a new car, or a first start: nothing to compare with
+  assert.deepEqual(settleCaps(undefined, { find: true }), { caps: { find: true }, missing: {} });
 });

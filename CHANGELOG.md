@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.6 (unreleased)
+
+Checked against [Homebridge's requirements](https://github.com/homebridge/plugins/blob/latest/CHECKS.md)
+and its list of [common mistakes](https://developers.homebridge.io/#/certification/common-mistakes).
+
+- **Unknown is no longer shown as fine.** When the car hasn't reported a door, a window, the boot, the
+  battery, charging or its position, the tile shows **No Response**. Before, it said "closed",
+  "not charging", 0 % or "not home".
+- **A failed command fails in Home too.** A tap waits up to 2.5 s for its result, and fails at once while
+  OpenLinko is away. A car that takes longer and then refuses still puts the tile back, as before.
+- **One odd answer from OpenLinko can't remove tiles any more.** If it leaves out the VIN or something the
+  car can do, the tiles keep their rooms and automations. They are only removed when it is still missing
+  days later. They also keep their place when OpenLinko shows another car. A mistake in the home position no longer removes the *Car at home* tile either.
+- **Windows Vent and Sunroof Tilt: "off" does nothing when they aren't on.** A scene that switched
+  Windows Vent off also closed windows that were open for another reason.
+- After a restart, tiles show **No Response** until OpenLinko answers, not the state from last time.
+- **A refused dashboard password is sent once**, not at every request; the log says what to do. While OpenLinko
+  can't be reached at the start, the plugin tries again after 10 s, 30 s and then up to every 5 minutes.
+- Error lines in the log no longer quote addresses or answers, and a login in the `url` setting is left out.
+- Settings with a typing mistake (a broken address, a number as car name) no longer give a startup error.
+- Homebridge's own checks now run on every push, and the tests also run on Node 26.
+
 ## 0.1.5 (2026-12-15)
 - New logo, shown in the README, the docs and a header at the top of the settings page (version, guide, GitHub, report a problem). `supports-hap` keyword for the Homebridge UI.
 

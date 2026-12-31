@@ -8,12 +8,12 @@
   "footerDisplay": "Engine start is deliberately not exposed. Remote commands need the car to have mobile signal; a sleeping car may take a moment or not confirm.",
   "schema": {
     "type": "object",
+    "required": ["name"],
     "properties": {
       "name": {
         "title": "Platform name",
         "type": "string",
-        "default": "OpenLinko",
-        "required": true
+        "default": "OpenLinko"
       },
       "host": {
         "title": "OpenLinko IP address or host name",

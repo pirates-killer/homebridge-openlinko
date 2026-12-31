@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as hapNs from '@homebridge/hap-nodejs';
-import { ClimateAccessory, LockAccessory, windowsVentSwitch } from '../src/accessories.js';
+import {
+  ChargingAccessory, ClimateAccessory, DoorsAccessory, LiftgateAccessory, LockAccessory, PresenceAccessory, SunroofAccessory,
+  WindowStatusAccessory, WindowsAccessory, windowsVentSwitch, type CarAccessory,
+} from '../src/accessories.js';
 import { CommandGate } from '../src/gate.js';
 import type { OpenLinkoPlatform } from '../src/platform.js';
 import { OP, type ControlResult, type Summary } from '../src/state.js';
@@ -33,7 +36,7 @@ class FakeAccessory {
 }
 
 /** A platform stand-in. Its client shares a command that's already on its way, like the real one. */
-function fakePlatform(opts: { logStates?: boolean; readOnly?: boolean } = {}) {
+function fakePlatform(opts: { logStates?: boolean; readOnly?: boolean; refuse?: boolean } = {}) {
   const lines: string[] = [];
   const sent: string[] = [];
   const slots = new Map<string, { op: string; p: Promise<ControlResult> }>();
@@ -49,7 +52,7 @@ function fakePlatform(opts: { logStates?: boolean; readOnly?: boolean } = {}) {
       const p = new Promise<ControlResult>((resolve) => {
         pending.push(() => {
           slots.delete(slot);
-          resolve({ ok: true, confirmed: true });
+          resolve(opts.refuse ? { ok: false, reason: 'a door is open' } : { ok: true, confirmed: true });
         });
       });
       slots.set(slot, { op, p });
@@ -70,6 +73,7 @@ function fakePlatform(opts: { logStates?: boolean; readOnly?: boolean } = {}) {
       return this.summary;
     },
     refreshSoon: () => undefined,
+    reachable: true,
   };
   return { platform: platform as unknown as OpenLinkoPlatform, lines, sent, finishAll: () => pending.splice(0).forEach((f) => f()) };
 }
@@ -126,9 +130,9 @@ test('a request Home sends twice goes to the car once, and the log says so', asy
   const acc = new FakeAccessory('windowsVent');
   windowsVentSwitch(platform, acc as never, 'Tiggo Windows Vent');
   const sw = acc.services.find((s) => s.UUID === hap.Service.Switch.UUID)!;
-  await sw.getCharacteristic(C.On).setValue(true);
+  void sw.getCharacteristic(C.On).setValue(true);
   await tick();
-  await sw.getCharacteristic(C.On).setValue(true);     // Home asks again before the car answered
+  void sw.getCharacteristic(C.On).setValue(true);      // Home asks again before the car answered
   await tick();
   assert.deepEqual(sent, [OP.windowsVent]);             // exactly one command went out
   finishAll();
@@ -220,4 +224,131 @@ test('gate off: commands run at once', () => {
   g.submit('a', 'A', () => ran.push('a'), () => undefined);
   g.submit('b', 'B', () => ran.push('b'), () => undefined);
   assert.deepEqual(ran, ['a', 'b']);
+});
+
+// ---- Homebridge's "common mistakes": https://developers.homebridge.io/#/certification/common-mistakes ----
+
+type Gettable = { handleGetRequest: () => Promise<unknown>; handleSetRequest: (v: unknown) => Promise<unknown> };
+const read = (svc: Svc, c: { UUID: string }) => (svc.getCharacteristic(c as never) as unknown as Gettable).handleGetRequest();
+const write = (svc: Svc, c: { UUID: string }, v: unknown) => (svc.getCharacteristic(c as never) as unknown as Gettable).handleSetRequest(v);
+const FENCE = { lat: 3, lng: 101, radius: 150 };
+
+test('a state the car did not report is "No Response" in Home, never a guess', async () => {
+  const cases: Array<[string, (p: OpenLinkoPlatform, a: never) => CarAccessory, Array<{ UUID: string }>]> = [
+    ['lock', (p, a) => new LockAccessory(p, a, 'T'), [C.LockTargetState, C.BatteryLevel, C.ChargingState, C.StatusLowBattery]],
+    ['climate', (p, a) => new ClimateAccessory(p, a, 'T', { switch: true, temp: true }), [C.Active, C.CurrentHeaterCoolerState]],
+    ['charging', (p, a) => new ChargingAccessory(p, a, 'T'), [C.OccupancyDetected]],
+    ['windows', (p, a) => new WindowsAccessory(p, a, 'T'), [C.CurrentPosition, C.TargetPosition, C.PositionState]],
+    ['sunroof', (p, a) => new SunroofAccessory(p, a, 'T'), [C.CurrentPosition, C.TargetPosition, C.PositionState]],
+    ['windowsVent', (p, a) => windowsVentSwitch(p, a, 'T'), [C.On]],
+    ['windowSensors', (p, a) => new WindowStatusAccessory(p, a, 'T'), [C.ContactSensorState]],
+    ['liftgate', (p, a) => new LiftgateAccessory(p, a, 'T'), [C.CurrentDoorState, C.TargetDoorState, C.ObstructionDetected]],
+    ['doors', (p, a) => new DoorsAccessory(p, a, 'T'), [C.ContactSensorState]],
+    ['home', (p, a) => new PresenceAccessory(p, a, 'T', FENCE), [C.OccupancyDetected]],
+  ];
+  for (const [kind, make, chars] of cases) {
+    const { platform } = fakePlatform();
+    const acc = new FakeAccessory(kind);
+    const tile = make(platform, acc as never);
+    tile.update({});
+    for (const c of chars) {
+      const svc = acc.services.find((s) => s.testCharacteristic(c as never))!;
+      const answer = await read(svc, c).then((v) => v, () => 'No Response');
+      assert.equal(answer, 'No Response', `${kind}: ${svc.getCharacteristic(c as never).displayName}`);
+    }
+  }
+});
+
+test('the same tiles answer as soon as the car reports', async () => {
+  const { platform } = fakePlatform();
+  const s: Summary = { unlocked: false, battery: 60, charging: { active: false }, doors: 0, trunk_open: false, window_state: ['closed', 'closed', 'open', 'closed'] };
+  (platform as { summary: Summary }).summary = s;
+  const doors = new FakeAccessory('doors');
+  new DoorsAccessory(platform, doors as never, 'T').update(s);
+  assert.equal(await read(doors.services[1], C.ContactSensorState), C.ContactSensorState.CONTACT_DETECTED);
+  const win = new FakeAccessory('windowSensors');
+  new WindowStatusAccessory(platform, win as never, 'T').update(s);
+  const states = await Promise.all(win.services.slice(1).map((x) => read(x, C.ContactSensorState)));
+  assert.deepEqual(states, [0, 0, 1, 0]);
+  const lock = new FakeAccessory('lock');
+  new LockAccessory(platform, lock as never, 'T').update(s);
+  assert.equal(await read(lock.services.find((x) => x.UUID === hap.Service.Battery.UUID)!, C.BatteryLevel), 60);
+});
+
+test('a refused command fails in Home too, and the tile goes back', async () => {
+  const { platform, finishAll, lines } = fakePlatform({ refuse: true });
+  (platform as { summary: Summary }).summary = { unlocked: false };
+  const acc = new FakeAccessory('lock');
+  new LockAccessory(platform, acc as never, 'T');
+  const svc = acc.services.find((x) => x.UUID === hap.Service.LockMechanism.UUID)!;
+  const tap = write(svc, C.LockTargetState, C.LockTargetState.UNSECURED);
+  await tick();
+  finishAll();
+  await assert.rejects(tap);
+  assert.equal(svc.getCharacteristic(C.LockTargetState).value, C.LockTargetState.SECURED);
+  assert.ok(lines.some((l) => /unlock failed/.test(l)));
+});
+
+test('nothing is sent, and the tap fails, while OpenLinko is away', async () => {
+  const { platform, sent } = fakePlatform();
+  (platform as unknown as { reachable: boolean }).reachable = false;
+  const acc = new FakeAccessory('lock');
+  new LockAccessory(platform, acc as never, 'T');
+  const svc = acc.services.find((x) => x.UUID === hap.Service.LockMechanism.UUID)!;
+  await assert.rejects(write(svc, C.LockTargetState, C.LockTargetState.SECURED));
+  assert.deepEqual(sent, []);
+});
+
+test('a slow car: Home gets its answer in time, and a failure after that puts the tile back', async () => {
+  const { platform, finishAll } = fakePlatform({ refuse: true });
+  (platform as { summary: Summary }).summary = { unlocked: false };
+  const acc = new FakeAccessory('lock');
+  new LockAccessory(platform, acc as never, 'T');
+  const svc = acc.services.find((x) => x.UUID === hap.Service.LockMechanism.UUID)!;
+  const t0 = Date.now();
+  await write(svc, C.LockTargetState, C.LockTargetState.UNSECURED);
+  assert.ok(Date.now() - t0 < 3_000);       // HAP warns about a slow plugin after 3 s
+  finishAll();
+  await tick();
+  await tick();
+  assert.equal(svc.getCharacteristic(C.LockTargetState).value, C.LockTargetState.SECURED);
+});
+
+test('Windows Vent off closes nothing when the windows are not vented', async () => {
+  const { platform, sent, finishAll } = fakePlatform();
+  const acc = new FakeAccessory('windowsVent');
+  windowsVentSwitch(platform, acc as never, 'T');
+  const svc = acc.services.find((s) => s.UUID === hap.Service.Switch.UUID)!;
+  const state = platform as { summary: Summary };
+  state.summary = { window_state: ['open', 'open', 'open', 'open'] };     // open, but not by this switch
+  await write(svc, C.On, false);
+  assert.deepEqual(sent, []);
+  state.summary = {};                                                     // nobody knows: not sent either
+  await assert.rejects(write(svc, C.On, false));
+  assert.deepEqual(sent, []);
+  state.summary = { window_state: ['partial', 'partial', 'closed', 'closed'] };
+  const off = write(svc, C.On, false);
+  await tick();
+  finishAll();
+  await off;
+  assert.deepEqual(sent, [OP.windowsClose]);
+});
+
+test('car at home: an old answer is not shown as the current one', async () => {
+  const { platform } = fakePlatform();
+  const acc = new FakeAccessory('home');
+  acc.context.home = true;                                                // from before the restart
+  const home = new PresenceAccessory(platform, acc as never, 'T', FENCE);
+  const svc = acc.services.find((s) => s.UUID === hap.Service.OccupancySensor.UUID)!;
+  await assert.rejects(read(svc, C.OccupancyDetected));
+  home.updateLocation({ enabled: true, lat: 3, lng: 101 });
+  assert.equal(await read(svc, C.OccupancyDetected), 1);
+  const now = Date.now;
+  Date.now = () => now() + 6 * 60_000;
+  try {
+    home.updateLocation({ enabled: false });
+    await assert.rejects(read(svc, C.OccupancyDetected));
+  } finally {
+    Date.now = now;
+  }
 });
