@@ -26,6 +26,16 @@ test('baseUrl falls back to the legacy url setting', () => {
   assert.equal(baseUrl({ url: 'http://10.1.1.1:8088', host: '10.2.2.2' }), 'http://10.2.2.2:8088');
 });
 
+test('baseUrl never holds a login, and survives a typing mistake', () => {
+  assert.equal(baseUrl({ url: 'http://me:pw@10.1.1.1:8088/car/' }), 'http://10.1.1.1:8088/car');
+  assert.equal(baseUrl({ host: 'http://me:pw@10.1.1.1:8090' }), 'http://10.1.1.1:8090');
+  assert.equal(baseUrl({ host: 'me:pw@10.1.1.1' }), 'http://10.1.1.1:8088');
+  for (const host of ['http://', 'http://[bad', 'https://a b', '://x', 'http://me:pw@[bad']) {
+    assert.ok(!baseUrl({ host }).includes('pw'), host);
+    assert.ok(!baseUrl({ url: host }).includes('pw'), host);
+  }
+});
+
 test('parseLatLng: plain coordinates', () => {
   assert.deepEqual(parseLatLng('3.1579, 101.7116'), { lat: 3.1579, lng: 101.7116 });
   assert.deepEqual(parseLatLng('3.1579,101.7116'), { lat: 3.1579, lng: 101.7116 });

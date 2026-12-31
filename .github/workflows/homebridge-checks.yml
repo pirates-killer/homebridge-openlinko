@@ -1,0 +1,12 @@
+name: Homebridge Checks
+
+# Homebridge's own checks for certified plugins, on this code before it is published:
+# https://github.com/homebridge/plugins#test-your-plugin-before-you-publish
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: homebridge/plugins/.github/workflows/check-plugin.yml@latest

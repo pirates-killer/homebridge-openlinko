@@ -154,10 +154,10 @@ The tile names start with your **car name** (examples below use "Tiggo").
 | **Tiggo A/C** | Heater/cooler | On / off, set temperature (your car's own range and step) | `741001` / `741000`, `7411xx` |
 | **Find Tiggo** | Switch | Horn and lights, then switches itself off | `740400` |
 | **Tiggo Windows** | Window | Tap: open / close **all** windows | `740600` / `740500` |
-| **Tiggo Windows Vent** | Switch | On = vent all windows, off = close them | `740E00` / `740500` |
+| **Tiggo Windows Vent** | Switch | On = vent all windows, off = close them again (only when they are vented) | `740E00` / `740500` |
 | **Tiggo Window Status** | 4 contact sensors | Driver, Passenger, Rear driver-side, Rear passenger-side: which window is open | — |
 | **Tiggo Sunroof** *(opt-in)* | Window | Tap: open / close | `740F01` / `740F00` |
-| **Tiggo Sunroof Tilt** *(with Sunroof)* | Switch | On = tilt, off = close | `740F02` / `740F00` |
+| **Tiggo Sunroof Tilt** *(with Sunroof)* | Switch | On = tilt, off = close (only when it is tilted) | `740F02` / `740F00` |
 | **Tiggo Liftgate** *(opt-in)* | Garage door | Open / close the power boot. Home asks for Face ID before opening. | `740300` / `740A00` |
 | **Tiggo Doors** | Contact sensor | "Open" if any door or the boot is open | — |
 | **Tiggo Home** *(optional)* | Occupancy sensor | "Detected" while the car is inside your home circle | — |
@@ -175,7 +175,8 @@ Good to know:
 **How a command plays out:** Home shows *"Locking…"*. The plugin sends the command through
 OpenLinko, and the car answers within a few seconds. Then:
 - if the car confirms, the tile settles on the new state
-- if the car refuses, the tile goes back and the reason is logged in plain words (section 9)
+- if the car refuses, the tile goes back and the reason is logged in plain words (section 9). Within the
+  first 2.5 s Home also says that the tap failed; it can't wait longer than that
 - if a sleeping car doesn't confirm, the tile keeps the new state for up to 2 minutes while the car
   wakes and reports, then follows the car
 
@@ -253,7 +254,10 @@ command frame at all. That usually means an old OpenLinko that doesn't encrypt c
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Tiles show **No Response** | OpenLinko unreachable for 5+ minutes | check OpenLinko is running; **Test connection** in settings |
+| All tiles show **No Response** | OpenLinko unreachable for 5+ minutes, or no answer yet after a restart | check OpenLinko is running; **Test connection** in settings |
+| One tile shows **No Response** | the car hasn't reported that part (a door, the windows, its position), so nobody knows its state | wait for the car's next report; if it never comes, turn the tile off in settings |
+| *"OpenLinko refused the dashboard password; it is not tried again"* | the password in the settings is wrong | correct it, save, restart Homebridge |
+| *"OpenLinko no longer lists something this car could do"* | OpenLinko left it out of its answer | nothing: the tiles stay, and are removed only if it is still missing at a restart days later |
 | *"the OpenLinko dashboard is password-protected"* in the log | OpenLinko has a dashboard password | enter it in settings |
 | A command fails with **`0x44`** once, then works | OpenLinko's token had gone stale; the plugin logged in again for it | nothing |
 | Every command: **`0x44`**, *"also right after a fresh login"*, but the app works with the same account | the car no longer takes this account's commands from OpenLinko; using it in the app once brought it back on a Tiggo 7 CSH | sign in to the CarLinko app with that account, send one command, try again (OpenLinko logs back in by itself) |
@@ -285,8 +289,8 @@ process, depending on the machine (about 110 MB on a laptop, about 190 MB on a R
 Measured on a field-test bridge and in soak tests (thousands of updates and reconnects): memory stays
 flat, with no leak.
 
-Home never waits on the network. Tile reads come from the plugin's memory and a tap is answered in a
-few milliseconds, even when the car takes 20 s to reply or OpenLinko is slow or down. If OpenLinko is
+Tile reads never wait on the network: they come from the plugin's memory. A tap is answered as soon as its
+result is known, and after 2.5 s at the latest, even when the car takes 20 s to reply. If OpenLinko is
 unreachable for 5 minutes, the tiles show *No Response*. When it is back, they recover within seconds
 (up to a minute after a long outage).
 

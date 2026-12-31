@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { OpenLinkoClient, parseSseData } from '../src/client.js';
+import { OpenLinkoClient, errText, parseSseData } from '../src/client.js';
 import type { Summary } from '../src/state.js';
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} };
@@ -11,6 +11,7 @@ const quiet = { info() {}, warn() {}, error() {}, debug() {} };
 function fakeOpenLinko(opts: { password?: string; replies?: string[]; relogin?: 'ok' | 'fail' | 'missing' } = {}) {
   const sent: string[] = [];
   const relogins: number[] = [];
+  const unlocks: string[] = [];
   const streams: ServerResponse[] = [];
   const authed = (req: IncomingMessage) => !opts.password || (req.headers.cookie ?? '').includes('sid=good');
   const server = createServer((req, res) => {
@@ -22,6 +23,7 @@ function fakeOpenLinko(opts: { password?: string; replies?: string[]; relogin?: 
     req.on('data', (c) => (body += c));
     req.on('end', () => {
       if (req.url === '/api/unlock') {
+        unlocks.push(JSON.parse(body).password);
         const ok = JSON.parse(body).password === opts.password;
         return json(200, ok ? { ok: true } : { ok: false, error: 'Wrong password.' },
           ok ? { 'Set-Cookie': 'sid=good; HttpOnly; Path=/' } : {});
@@ -54,11 +56,11 @@ function fakeOpenLinko(opts: { password?: string; replies?: string[]; relogin?: 
       json(404, {});
     });
   });
-  return new Promise<{ url: string; sent: string[]; relogins: number[]; streams: ServerResponse[]; close: () => void }>((resolve) => {
+  return new Promise<{ url: string; sent: string[]; relogins: number[]; unlocks: string[]; streams: ServerResponse[]; close: () => void }>((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const { port } = server.address() as AddressInfo;
       resolve({
-        url: `http://127.0.0.1:${port}/`, sent, relogins, streams,
+        url: `http://127.0.0.1:${port}/`, sent, relogins, unlocks, streams,
         close: () => {
           streams.forEach((s) => s.destroy());
           server.closeAllConnections();
@@ -95,11 +97,32 @@ test('password-gated dashboard: 401 -> unlock -> retry', async () => {
   const f = await fakeOpenLinko({ password: 'pw' });
   try {
     assert.equal((await new OpenLinkoClient(f.url, 'pw', quiet).summary()).battery, 55);
-    await assert.rejects(new OpenLinkoClient(f.url, 'nope', quiet).summary(), /password rejected/);
+    await assert.rejects(new OpenLinkoClient(f.url, 'nope', quiet).summary(), /refused the dashboard password/);
     await assert.rejects(new OpenLinkoClient(f.url, undefined, quiet).summary(), /password-protected/);
   } finally {
     f.close();
   }
+});
+
+test('a refused dashboard password is sent once, not at every request', async () => {
+  const f = await fakeOpenLinko({ password: 'pw' });
+  try {
+    const c = new OpenLinkoClient(f.url, 'nope', quiet);
+    await Promise.allSettled([c.summary(), c.summary()]);       // both find the dashboard locked
+    await assert.rejects(c.summary(), /not tried again/);
+    assert.deepEqual(f.unlocks, ['nope']);
+  } finally {
+    f.close();
+  }
+});
+
+test('errText: never the address or a piece of the answer', async () => {
+  const bad = await fetch('http://me:secret@127.0.0.1:1/').catch((e: unknown) => e);
+  assert.ok(!errText(bad).includes('secret'), errText(bad));
+  const json = await new Response('{"token":"secret').json().catch((e: unknown) => e);
+  assert.ok(!errText(json).includes('secret'), errText(json));
+  const refused = await fetch('http://127.0.0.1:1/').catch((e: unknown) => e);
+  assert.match(errText(refused), /ECONNREFUSED|TypeError/);
 });
 
 test('stream delivers summaries, and pushes after the first', async () => {

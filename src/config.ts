@@ -11,6 +11,14 @@ export interface ConnectionConfig {
 export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 8088;
 
+function parseUrl(text: string): URL | null {
+  try {
+    return new URL(text);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The dashboard's base URL. host/port/https win; a pasted "http://1.2.3.4:8088" in the host box
  * is understood too, so nobody has to know which part goes where.
@@ -21,17 +29,26 @@ export function baseUrl(c: ConnectionConfig): string {
   let https = c.https === true;
 
   if (!host && c.url) {
-    return String(c.url).trim().replace(/\/+$/, '');
+    const u = parseUrl(String(c.url).trim());
+    if (u) {
+      return `${u.protocol}//${u.host}${u.pathname}`.replace(/\/+$/, '');   // without a login in it: this gets logged
+    }
+    host = String(c.url).trim();
   }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(host)) {
-    const u = new URL(host);
-    https = u.protocol === 'https:';
-    if (u.port && !Number.isFinite(port)) {
-      port = Number(u.port);
+    const u = parseUrl(host);
+    if (u) {
+      https = u.protocol === 'https:';
+      if (u.port && !Number.isFinite(port)) {
+        port = Number(u.port);
+      }
+      host = u.hostname;
+    } else {                                            // a typing mistake must not stop Homebridge
+      https = /^https:/i.test(host);
+      host = host.replace(/^[^/]*\/\//, '');
     }
-    host = u.hostname;
   }
-  host = host.replace(/\/.*$/, '');                     // stray path
+  host = host.replace(/\/.*$/, '').replace(/^.*@/, '');  // stray path, and a login in front of the host
   if (!host) {
     host = DEFAULT_HOST;
   }

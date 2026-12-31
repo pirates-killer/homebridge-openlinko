@@ -41,7 +41,7 @@ server's local API. It never logs in to CarLinko itself, so:
 | **A/C** | On / off, set temperature (car's own range and step, e.g. 15.5–30.5 °C in 0.5) | A/C flag and set-point |
 | **Find car** | Horn and lights, then the switch turns itself off | none (no state) |
 | **Windows** | Open / close **all windows** with a tap. The car has no per-window command | per-window state |
-| **Windows Vent** | Switch: on = vent all windows, off = close them | per-window state |
+| **Windows Vent** | Switch: on = vent all windows, off = close them again (nothing happens if they aren't vented) | per-window state |
 | **Window Status** | Four read-only sensors (driver, passenger, rear driver-side, rear passenger-side): which window is open | per-window state |
 | **Sunroof** *(off by default)* | Open / close with a tap | sunroof state |
 | **Sunroof Tilt** *(with Sunroof)* | Switch: on = tilt, off = close | sunroof state |
@@ -136,7 +136,7 @@ The equivalent `config.json`:
 | `host` | `127.0.0.1` | OpenLinko's IP address or host name |
 | `port` | `8088` | OpenLinko's port |
 | `https` | `false` | Only for an OpenLinko behind an HTTPS proxy |
-| `password` | none | Only if OpenLinko has a dashboard password |
+| `password` | none | Only if OpenLinko has a dashboard password. Without `https` it crosses your network unencrypted, like when you type it in OpenLinko's own page |
 | `carName` | `Car` | Prefix for tile names, which is also what you say to Siri |
 | `lock`, `charging`, `climate`, `find`, `windows`, `windowsVent`, `windowSensors`, `doors` | `true` | Turn off tiles you don't want |
 | `sunroof`, `liftgate` | `false` | Opt in (`sunroofTilt` follows `sunroof`) |
@@ -198,7 +198,10 @@ network to Wi-Fi clients on a satellite. You only need this while pairing.
   (the car does this itself).
 - **A/C:** the car reports no cabin temperature, so "current temperature" shows the set-point.
   Dragging the slider sends one command, where you let go.
-- If OpenLinko can't be reached for 5 minutes, the tiles show **No Response** rather than stale values.
+- **No Response** means the plugin doesn't know: OpenLinko can't be reached for 5 minutes, hasn't answered
+  yet after a restart, or the car didn't report that part. It never shows "closed" or "locked" as a guess.
+- A tap **fails in Home** when the car refuses within 2.5 s or OpenLinko is away. A car can take 20 s, which
+  is longer than Home waits; if it refuses later, the tile goes back and the log says why.
 
 ## Privacy
 

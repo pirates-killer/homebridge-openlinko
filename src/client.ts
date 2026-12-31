@@ -13,10 +13,34 @@ export interface Log {
   debug(msg: string, ...a: unknown[]): void;
 }
 
-export class HttpError extends Error {
+/** An error this plugin wrote itself: its text holds no password, address or answer, so it may be logged. */
+export class OpenLinkoError extends Error {}
+
+export class HttpError extends OpenLinkoError {
   constructor(readonly status: number, message: string) {
     super(message);
   }
+}
+
+/**
+ * What to say about an error in the log. Only our own texts are used as they are: the message of any
+ * other error can quote the address or the answer it is about, so of those only the code is logged.
+ */
+export function errText(e: unknown): string {
+  if (e instanceof OpenLinkoError) {
+    return e.message;
+  }
+  if (!(e instanceof Error)) {
+    return 'unknown error';
+  }
+  if (e.name === 'TimeoutError') {
+    return 'no answer in time';
+  }
+  if (e.name === 'SyntaxError') {
+    return 'an answer that could not be read';
+  }
+  const code = (e.cause as { code?: unknown } | undefined)?.code ?? (e as { code?: unknown }).code;
+  return typeof code === 'string' ? code : e.name;
 }
 
 const STREAM_IDLE_MS = 60_000;        // OpenLinko pings every 15 s; 60 s of silence = dead stream
@@ -49,6 +73,8 @@ interface Slot {
 export class OpenLinkoClient extends EventEmitter {
   private readonly base: string;
   private cookie = '';
+  private unlocking: Promise<void> | null = null;
+  private refusedPassword: string | null = null;
   private stopped = false;
   private abort: AbortController | null = null;
   private queue: Promise<unknown> = Promise.resolve();
@@ -84,8 +110,22 @@ export class OpenLinkoClient extends EventEmitter {
     return res;
   }
 
-  /** Dashboard password -> session cookie (only when the dashboard is gated). */
-  private async unlock(): Promise<void> {
+  /** Two requests that find the dashboard locked at the same moment share one login. */
+  private unlock(): Promise<void> {
+    this.unlocking ??= this.login().finally(() => {
+      this.unlocking = null;
+    });
+    return this.unlocking;
+  }
+
+  /**
+   * Dashboard password -> session cookie (only when the dashboard is gated). A refused password is
+   * never sent again: only its owner can correct it, in the settings, and that restarts the plugin.
+   */
+  private async login(): Promise<void> {
+    if (this.refusedPassword) {
+      throw new HttpError(401, this.refusedPassword);
+    }
     if (!this.password) {
       throw new HttpError(401, 'the OpenLinko dashboard is password-protected: set "password" in the plugin config');
     }
@@ -97,8 +137,13 @@ export class OpenLinkoClient extends EventEmitter {
     });
     const body = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
     const sid = res.headers.getSetCookie().map((c) => c.split(';')[0]).find((c) => c.startsWith('sid='));
+    if (res.ok && body.ok === false) {
+      this.refusedPassword = 'OpenLinko refused the dashboard password; it is not tried again. '
+        + 'Correct it in the plugin settings, then restart Homebridge';
+      throw new HttpError(401, this.refusedPassword);
+    }
     if (!body.ok || !sid) {
-      throw new HttpError(401, `OpenLinko dashboard password rejected${body.error ? ': ' + body.error : ''}`);
+      throw new HttpError(res.status, `the OpenLinko dashboard did not unlock (HTTP ${res.status})`);
     }
     this.cookie = sid;
     this.log.debug('Unlocked the OpenLinko dashboard');
@@ -111,7 +156,7 @@ export class OpenLinkoClient extends EventEmitter {
   async caps(): Promise<Caps> {
     const j = (await (await this.request('/api/controls')).json()) as { caps?: Caps; error?: string };
     if (!j.caps) {
-      throw new Error(`OpenLinko could not read the car's controls: ${j.error ?? 'no caps'}`);
+      throw new OpenLinkoError(`OpenLinko could not read the car's controls: ${j.error ?? 'no caps'}`);
     }
     return j.caps;
   }
@@ -144,7 +189,7 @@ export class OpenLinkoClient extends EventEmitter {
 
   control(op: string, slot?: string): Promise<ControlResult> {
     if (!isAllowedOp(op)) {
-      return Promise.reject(new Error(`opcode ${op} is not allowed by this plugin`));
+      return Promise.reject(new OpenLinkoError(`opcode ${op} is not allowed by this plugin`));
     }
     if (slot) {
       const s = this.slots.get(slot);
@@ -238,7 +283,7 @@ export class OpenLinkoClient extends EventEmitter {
       if (e instanceof HttpError && e.status === 404) {
         return 'this OpenLinko has no /api/relogin (update it)';
       }
-      return e instanceof Error ? e.message : String(e);
+      return errText(e);
     }
   }
 
@@ -273,7 +318,7 @@ export class OpenLinkoClient extends EventEmitter {
         if (this.stopped) {
           break;
         }
-        const msg = e instanceof Error ? e.message : String(e);
+        const msg = errText(e);
         (attempt === 0 ? this.log.warn : this.log.debug).call(this.log, `OpenLinko stream: ${msg}`);
       }
       this.setConnected(false);
@@ -292,13 +337,13 @@ export class OpenLinkoClient extends EventEmitter {
     let idle: NodeJS.Timeout | undefined;
     const kick = () => {
       clearTimeout(idle);
-      idle = setTimeout(() => ac.abort(new Error('no data for 60 s')), STREAM_IDLE_MS);
+      idle = setTimeout(() => ac.abort(new OpenLinkoError('no data for 60 s')), STREAM_IDLE_MS);
     };
     kick();
     try {
       const res = await this.request('/api/stream', { signal: ac.signal, headers: { Accept: 'text/event-stream' } });
       if (!res.body) {
-        throw new Error('no response body');
+        throw new OpenLinkoError('no response body');
       }
       this.setConnected(true);
       const decoder = new TextDecoder();
@@ -321,7 +366,7 @@ export class OpenLinkoClient extends EventEmitter {
           }
         }
       }
-      throw new Error('stream closed');
+      throw new OpenLinkoError('stream closed');
     } catch (e) {
       // surface "no data for 60 s" rather than a bare AbortError
       const reason: unknown = ac.signal.reason;

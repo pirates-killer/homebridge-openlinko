@@ -1,11 +1,16 @@
 import type { Characteristic, CharacteristicValue, PlatformAccessory, Service, WithUUID } from 'homebridge';
+import { errText } from './client.js';
 import type { OpenLinkoPlatform } from './platform.js';
 import {
-  OP, Pending, WINDOW_NAMES, anyDoorOpen, anyWindowOpen, atHome, controlError, decodeSetPoint, snapTemp,
+  OP, Pending, WINDOW_NAMES, anyDoorOpen, anyWindowOpen, atHome, controlError, decodeSetPoint, isCharging, snapTemp,
   sunroofState, tempOp, windowOpen, windowsVented,
   type Caps, type ControlResult, type Location, type Summary,
 } from './state.js';
 
+// A tap waits this long for its result, so Home is told when the command failed. Longer isn't possible: the
+// car can take 20 s, and Home gives up after about 10. A failure after that puts the tile back (onDone).
+const ANSWER_MS = 2_500;
+const UNSEEN_MS = 5 * 60_000;   // no position for the car this long: nobody knows whether it is home
 const HOLD_MS = 120_000;   // how long a commanded state wins over not-yet-updated telemetry
 const LOCK_NAMES = ['Unlocked', 'Locked', 'Jammed', 'Unknown'];                 // LockCurrentState 0-3
 const DOOR_NAMES = ['open', 'closed', 'opening', 'closing', 'stopped'];         // CurrentDoorState 0-4
@@ -52,18 +57,43 @@ export abstract class CarAccessory {
   abstract update(s: Summary): void;
 
   private readonly pushed = new Map<string, CharacteristicValue>();
+  private readonly shown = new Map<string, [Service, CharType]>();
+
+  protected failure(): Error {
+    return new this.hap.HapStatusError(this.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+  }
+
+  /** A value for Home. One the car did not report is "No Response", never a guess such as "closed". */
+  protected known<T>(v: T | null | undefined): T {
+    if (v === null || v === undefined) {
+      throw this.failure();
+    }
+    return v;
+  }
+
+  /** OpenLinko has been silent for too long: everything this tile shows is "No Response" from now on. */
+  unavailable(): void {
+    for (const [svc, char] of this.shown.values()) {
+      svc.updateCharacteristic(char, this.failure());
+    }
+  }
 
   /**
    * Tell HomeKit a characteristic's value. With `logStates` on, a change is also logged as what
    * Home now shows (the text a Home notification is based on), so a field test can be matched
    * against the phone afterwards instead of being reconstructed.
    */
-  protected push(svc: Service, char: CharType, value: CharacteristicValue, describe?: (v: CharacteristicValue) => string): void {
+  protected push(svc: Service, char: CharType, value: CharacteristicValue | null, describe?: (v: CharacteristicValue) => string): void {
+    const key = `${svc.UUID}/${svc.subtype ?? ''}/${char.UUID}`;
+    this.shown.set(key, [svc, char]);
+    if (value === null) {
+      svc.updateCharacteristic(char, this.failure());
+      return;
+    }
     svc.updateCharacteristic(char, value);
     if (!describe || !this.platform.logStates) {
       return;
     }
-    const key = `${svc.UUID}/${svc.subtype ?? ''}/${char.UUID}`;
     const before = this.pushed.get(key);
     this.pushed.set(key, value);
     if (before !== value) {
@@ -86,22 +116,48 @@ export abstract class CarAccessory {
     return c;
   }
 
+  /** Refuses a tap that can't be carried out now, so Home doesn't show it as done. */
+  protected refuse(what: string): Error | null {
+    if (this.platform.readOnly) {
+      this.platform.log.warn(`${this.label}: ${what} not sent: read-only mode is on in the plugin settings`);
+      return new this.hap.HapStatusError(this.hap.HAPStatus.READ_ONLY_CHARACTERISTIC);
+    }
+    if (!this.platform.reachable) {
+      this.platform.log.warn(`${this.label}: ${what} not sent: OpenLinko isn't answering`);
+      return this.failure();
+    }
+    return null;
+  }
+
   /**
-   * Fire a command without blocking HomeKit (the car can take 20 s; Home shows "No Response"
-   * after ~10 s). onDone gets the verdict; failures are logged with OpenLinko's own reason.
+   * Send a command. The promise is for Home: it fails when the command fails within ANSWER_MS, and is
+   * fulfilled after that while the car is still busy. onDone always gets the verdict, also a late one,
+   * and puts the tile back when it failed; failures are logged with OpenLinko's own reason.
    * Home sometimes asks twice; the client then shares the first command instead of sending a
    * second one, and the log says so rather than looking like two sends. Every command waits a
    * moment in the platform's gate, which drops whole-home commands (see gate.ts).
    */
   protected send(op: string, what: string, onDone: (ok: boolean, confirmed: boolean) => void,
-    slot = String(this.accessory.context.kind)): void {
-    if (this.platform.readOnly) {
-      this.platform.log.warn(`${this.label}: ${what} not sent: read-only mode is on in the plugin settings`);
-      setImmediate(() => onDone(false, false));
-      return;
+    slot = String(this.accessory.context.kind)): Promise<void> {
+    const no = this.refuse(what);
+    if (no) {
+      onDone(false, false);
+      return Promise.reject(no);
     }
-    this.platform.dispatch(this.accessory.UUID, this.label,
-      () => this.sendNow(op, what, onDone, slot), () => onDone(false, false));
+    return new Promise<void>((resolve, reject) => {
+      const busy = setTimeout(resolve, ANSWER_MS);
+      const done = (ok: boolean, confirmed: boolean) => {
+        clearTimeout(busy);
+        onDone(ok, confirmed);
+        if (ok) {
+          resolve();
+        } else {
+          reject(this.failure());
+        }
+      };
+      this.platform.dispatch(this.accessory.UUID, this.label,
+        () => this.sendNow(op, what, done, slot), () => done(false, false));
+    });
   }
 
   private sendNow(op: string, what: string, onDone: (ok: boolean, confirmed: boolean) => void, slot: string): void {
@@ -121,7 +177,7 @@ export abstract class CarAccessory {
       },
       (e: unknown) => {
         if (!dup) {
-          this.platform.log.error(`${this.label}: ${what} failed — ${e instanceof Error ? e.message : String(e)}`);
+          this.platform.log.error(`${this.label}: ${what} failed — ${errText(e)}`);
         }
         onDone(false, false);
       },
@@ -146,12 +202,12 @@ export class LockAccessory extends CarAccessory {
     this.lock = this.service(this.S.LockMechanism, label);
     this.lock.getCharacteristic(C.LockCurrentState).onGet(() => this.currentState(this.s));
     this.control(this.lock.getCharacteristic(C.LockTargetState))
-      .onGet(() => this.targetState(this.s))
+      .onGet(() => this.known(this.targetState(this.s)))
       .onSet((v) => this.setTarget(v));
     this.battery = this.service(this.S.Battery, `${platform.carName} Battery`);
-    this.battery.getCharacteristic(C.BatteryLevel).onGet(() => this.s.battery ?? 0);
-    this.battery.getCharacteristic(C.ChargingState).onGet(() => this.charging(this.s));
-    this.battery.getCharacteristic(C.StatusLowBattery).onGet(() => this.low(this.s));
+    this.battery.getCharacteristic(C.BatteryLevel).onGet(() => this.known(this.level(this.s)));
+    this.battery.getCharacteristic(C.ChargingState).onGet(() => this.known(this.charging(this.s)));
+    this.battery.getCharacteristic(C.StatusLowBattery).onGet(() => this.known(this.low(this.s)));
   }
 
   private actual(s: Summary): number | null {
@@ -169,28 +225,32 @@ export class LockAccessory extends CarAccessory {
     return this.current.target(this.actual(s)) ?? this.C.LockCurrentState.UNKNOWN;
   }
 
-  private targetState(s: Summary): number {
-    const { C } = this;
+  private targetState(s: Summary): number | null {
     const cur = this.currentState(s);
-    const fallback = cur === C.LockCurrentState.UNSECURED ? C.LockTargetState.UNSECURED : C.LockTargetState.SECURED;
-    return this.target.target(cur === C.LockCurrentState.UNKNOWN ? null : cur) ?? fallback;
+    return this.target.target(cur === this.C.LockCurrentState.UNKNOWN ? null : cur);
   }
 
-  private charging(s: Summary): number {
-    return s.charging?.active ? this.C.ChargingState.CHARGING : this.C.ChargingState.NOT_CHARGING;
+  private level(s: Summary): number | null {
+    return typeof s.battery === 'number' ? Math.max(0, Math.min(100, s.battery)) : null;
   }
 
-  private low(s: Summary): number {
+  private charging(s: Summary): number | null {
+    const on = isCharging(s);
+    return on === null ? null : on ? this.C.ChargingState.CHARGING : this.C.ChargingState.NOT_CHARGING;
+  }
+
+  private low(s: Summary): number | null {
     const { C } = this;
-    return typeof s.battery === 'number' && s.battery < this.platform.lowBattery
+    const level = this.level(s);
+    return level === null ? null : level < this.platform.lowBattery
       ? C.StatusLowBattery.BATTERY_LEVEL_LOW : C.StatusLowBattery.BATTERY_LEVEL_NORMAL;
   }
 
-  private setTarget(v: CharacteristicValue): void {
+  private setTarget(v: CharacteristicValue): Promise<void> {
     const { C } = this;
     const lock = v === C.LockTargetState.SECURED;
     this.target.set(v as number);
-    this.send(lock ? OP.lock : OP.unlock, lock ? 'lock' : 'unlock', (ok, confirmed) => {
+    return this.send(lock ? OP.lock : OP.unlock, lock ? 'lock' : 'unlock', (ok, confirmed) => {
       if (!ok) {
         this.target.clear();
         this.current.clear();
@@ -210,11 +270,9 @@ export class LockAccessory extends CarAccessory {
     this.push(this.lock, C.LockTargetState, this.targetState(s),
       (v) => `lock target ${v === C.LockTargetState.SECURED ? 'Locked' : 'Unlocked'}`);
     this.push(this.lock, C.LockCurrentState, this.currentState(s), (v) => `lock ${LOCK_NAMES[Number(v)] ?? v}`);
-    if (typeof s.battery === 'number') {
-      this.battery.updateCharacteristic(C.BatteryLevel, Math.max(0, Math.min(100, s.battery)));
-    }
-    this.battery.updateCharacteristic(C.ChargingState, this.charging(s));
-    this.battery.updateCharacteristic(C.StatusLowBattery, this.low(s));
+    this.push(this.battery, C.BatteryLevel, this.level(s));
+    this.push(this.battery, C.ChargingState, this.charging(s));
+    this.push(this.battery, C.StatusLowBattery, this.low(s));
   }
 }
 
@@ -238,9 +296,9 @@ export class ClimateAccessory extends CarAccessory {
     const step = caps?.step || 0.5;
     this.svc = this.service(this.S.HeaterCooler, label);
     this.control(this.svc.getCharacteristic(C.Active))
-      .onGet(() => this.activeState(this.s))
+      .onGet(() => this.known(this.activeState(this.s)))
       .onSet((v) => this.setActive(v));
-    this.svc.getCharacteristic(C.CurrentHeaterCoolerState).onGet(() => this.coolerState(this.s));
+    this.svc.getCharacteristic(C.CurrentHeaterCoolerState).onGet(() => this.known(this.coolerState(this.s)));
     this.control(this.svc.getCharacteristic(C.TargetHeaterCoolerState))
       .updateValue(C.TargetHeaterCoolerState.COOL)   // value first, or HAP warns the default AUTO is invalid
       .setProps({ validValues: [C.TargetHeaterCoolerState.COOL] })
@@ -266,13 +324,13 @@ export class ClimateAccessory extends CarAccessory {
     return null;
   }
 
-  private activeState(s: Summary): number {
-    return this.active.target(this.actual(s)) ?? this.C.Active.INACTIVE;
+  private activeState(s: Summary): number | null {
+    return this.active.target(this.actual(s));
   }
 
-  private coolerState(s: Summary): number {
+  private coolerState(s: Summary): number | null {
     const { C } = this;
-    return s.ac_on ? C.CurrentHeaterCoolerState.COOLING : C.CurrentHeaterCoolerState.INACTIVE;
+    return this.actual(s) === null ? null : s.ac_on ? C.CurrentHeaterCoolerState.COOLING : C.CurrentHeaterCoolerState.INACTIVE;
   }
 
   private temp(s: Summary): number {
@@ -280,13 +338,13 @@ export class ClimateAccessory extends CarAccessory {
     return snapTemp(this.wanted.target(reported === null ? null : snapTemp(reported, this.caps)) ?? this.setPoint, this.caps);
   }
 
-  private setActive(v: CharacteristicValue): void {
+  private async setActive(v: CharacteristicValue): Promise<void> {
     const on = v === this.C.Active.ACTIVE;
     if (this.activeState(this.platform.summary) === v && !this.active.active) {
       return;   // Home re-sends Active alongside a temperature change; don't toggle the car twice
     }
     this.active.set(v as number);
-    this.send(on ? OP.acOn : OP.acOff, on ? 'A/C on' : 'A/C off', (ok) => {
+    await this.send(on ? OP.acOn : OP.acOff, on ? 'A/C on' : 'A/C off', (ok) => {
       if (!ok) {
         this.active.clear();
       }
@@ -296,6 +354,10 @@ export class ClimateAccessory extends CarAccessory {
 
   private setTemp(v: CharacteristicValue): void {
     const c = snapTemp(Number(v), this.caps);
+    const no = this.refuse(`A/C to ${c} °C`);
+    if (no) {
+      throw no;
+    }
     this.setPoint = c;
     this.wanted.set(c);
     // The slider sends a value per step while dragging: send only where it comes to rest.
@@ -306,7 +368,7 @@ export class ClimateAccessory extends CarAccessory {
           this.wanted.clear();
         }
         this.update(this.platform.summary);
-      }, 'climate-temp');                       // own slot: never replaces a queued A/C on/off
+      }, 'climate-temp').catch(() => undefined);   // logged, and the tile put back, by now. Own slot: never replaces a queued A/C on/off
     }, 2_000);
   }
 
@@ -317,9 +379,9 @@ export class ClimateAccessory extends CarAccessory {
       this.setPoint = snapTemp(reported, this.caps);
     }
     this.push(this.svc, C.Active, this.activeState(s), (v) => `A/C ${v === C.Active.ACTIVE ? 'on' : 'off'}`);
-    this.svc.updateCharacteristic(C.CurrentHeaterCoolerState, this.coolerState(s));
-    this.svc.updateCharacteristic(C.CurrentTemperature, this.temp(s));
-    this.svc.updateCharacteristic(C.CoolingThresholdTemperature, this.temp(s));
+    this.push(this.svc, C.CurrentHeaterCoolerState, this.coolerState(s));
+    this.push(this.svc, C.CurrentTemperature, this.temp(s));
+    this.push(this.svc, C.CoolingThresholdTemperature, this.temp(s));
   }
 }
 
@@ -335,10 +397,11 @@ export class FindAccessory extends CarAccessory {
     this.control(this.svc.getCharacteristic(this.C.On))
       .onGet(() => false)
       .onSet((v) => {
-        if (v) {
-          this.send(OP.find, 'find car (horn and lights)', () => undefined);
-          setTimeout(() => this.svc.updateCharacteristic(this.C.On, false), 1_500);
+        if (!v) {
+          return undefined;
         }
+        setTimeout(() => this.svc.updateCharacteristic(this.C.On, false), 1_500);
+        return this.send(OP.find, 'find car (horn and lights)', () => undefined);
       });
   }
 
@@ -362,38 +425,40 @@ abstract class OpenCloseAccessory extends CarAccessory {
     super(platform, accessory, label);
     const { C } = this;
     this.svc = this.service(this.S.Window, label);
-    this.svc.getCharacteristic(C.CurrentPosition).setProps({ minStep: 100 }).onGet(() => this.current(this.s));
+    this.svc.getCharacteristic(C.CurrentPosition).setProps({ minStep: 100 }).onGet(() => this.known(this.current(this.s)));
     this.control(this.svc.getCharacteristic(C.TargetPosition))
       .setProps({ minStep: 100 })
-      .onGet(() => this.targetPos(this.s))
+      .onGet(() => this.known(this.targetPos(this.s)))
       .onSet((v) => this.setTarget(Number(v) >= 50 ? 100 : 0));
-    this.svc.getCharacteristic(C.PositionState).onGet(() => this.posState(this.s));
+    this.svc.getCharacteristic(C.PositionState).onGet(() => this.known(this.posState(this.s)));
   }
 
   /** true = open (anything but fully closed), false = closed, null = unknown. */
   protected abstract isOpen(s: Summary): boolean | null;
 
-  private current(s: Summary): number {
+  private current(s: Summary): number | null {
     const o = this.isOpen(s);
-    return o === null ? 0 : o ? 100 : 0;
+    return o === null ? null : o ? 100 : 0;
   }
 
-  private targetPos(s: Summary): number {
-    const o = this.isOpen(s);
-    return this.target.target(o === null ? null : o ? 100 : 0) ?? this.current(s);
+  private targetPos(s: Summary): number | null {
+    return this.target.target(this.current(s));
   }
 
-  private posState(s: Summary): number {
+  private posState(s: Summary): number | null {
     const { C } = this;
     const cur = this.current(s);
     const tgt = this.targetPos(s);
+    if (cur === null || tgt === null) {
+      return null;
+    }
     return tgt > cur ? C.PositionState.INCREASING : tgt < cur ? C.PositionState.DECREASING : C.PositionState.STOPPED;
   }
 
-  private setTarget(pos: number): void {
+  private setTarget(pos: number): Promise<void> {
     const open = pos === 100;
     this.target.set(pos);
-    this.send(open ? this.cmd.open : this.cmd.close, `${open ? 'open' : 'close'} the ${this.cmd.thing}`, (ok) => {
+    return this.send(open ? this.cmd.open : this.cmd.close, `${open ? 'open' : 'close'} the ${this.cmd.thing}`, (ok) => {
       if (!ok) {
         this.target.clear();
       }
@@ -404,9 +469,9 @@ abstract class OpenCloseAccessory extends CarAccessory {
   update(s: Summary): void {
     const { C } = this;
     // target before current, as for the lock: no momentary "moving the other way" in Home
-    this.svc.updateCharacteristic(C.TargetPosition, this.targetPos(s));
+    this.push(this.svc, C.TargetPosition, this.targetPos(s));
     this.push(this.svc, C.CurrentPosition, this.current(s), (v) => `${this.cmd.thing} ${v === 100 ? 'open' : 'closed'}`);
-    this.svc.updateCharacteristic(C.PositionState, this.posState(s));
+    this.push(this.svc, C.PositionState, this.posState(s));
   }
 }
 
@@ -448,17 +513,27 @@ export class ModeSwitchAccessory extends CarAccessory {
     super(platform, accessory, label);
     this.svc = this.service(this.S.Switch, label);
     this.control(this.svc.getCharacteristic(this.C.On))
-      .onGet(() => this.state(this.s))
+      .onGet(() => this.known(this.state(this.s)))
       .onSet((v) => this.set(!!v));
   }
 
-  private state(s: Summary): boolean {
-    return this.target.target(this.m.isOn(s)) ?? false;
+  private state(s: Summary): boolean | null {
+    return this.target.target(this.m.isOn(s));
   }
 
-  private set(on: boolean): void {
+  private async set(on: boolean): Promise<void> {
+    // "off" closes the windows or the roof. When they aren't vented or tilted there is nothing to undo, and
+    // a scene that switches this off must not close windows that are open for another reason.
+    const now = this.state(this.platform.summary);
+    if (!on && now === null) {
+      this.platform.log.warn(`${this.label}: ${this.m.offWhat} not sent: the car hasn't reported what is open`);
+      throw this.failure();
+    }
+    if (!on && !now) {
+      return;
+    }
     this.target.set(on);
-    this.send(on ? this.m.on : this.m.off, on ? this.m.onWhat : this.m.offWhat, (ok) => {
+    await this.send(on ? this.m.on : this.m.off, on ? this.m.onWhat : this.m.offWhat, (ok) => {
       if (!ok) {
         this.target.clear();
       }
@@ -498,14 +573,15 @@ export class WindowStatusAccessory extends CarAccessory {
     super(platform, accessory, label);
     this.sensors = WINDOW_NAMES.map((name, i) => {
       const svc = this.service(this.S.ContactSensor, `${name} Window`, `window-${i}`);
-      svc.getCharacteristic(this.C.ContactSensorState).onGet(() => this.state(this.s, i));
+      svc.getCharacteristic(this.C.ContactSensorState).onGet(() => this.known(this.state(this.s, i)));
       return svc;
     });
   }
 
-  private state(s: Summary, i: number): number {
+  private state(s: Summary, i: number): number | null {
     const { C } = this;
-    return windowOpen(s.window_state, i) ? C.ContactSensorState.CONTACT_NOT_DETECTED : C.ContactSensorState.CONTACT_DETECTED;
+    const open = windowOpen(s.window_state, i);
+    return open === null ? null : open ? C.ContactSensorState.CONTACT_NOT_DETECTED : C.ContactSensorState.CONTACT_DETECTED;
   }
 
   update(s: Summary): void {
@@ -522,12 +598,13 @@ export class ChargingAccessory extends CarAccessory {
   constructor(platform: OpenLinkoPlatform, accessory: PlatformAccessory, label: string) {
     super(platform, accessory, label);
     this.svc = this.service(this.S.OccupancySensor, label);
-    this.svc.getCharacteristic(this.C.OccupancyDetected).onGet(() => this.state(this.s));
+    this.svc.getCharacteristic(this.C.OccupancyDetected).onGet(() => this.known(this.state(this.s)));
   }
 
-  private state(s: Summary): number {
+  private state(s: Summary): number | null {
     const { C } = this;
-    return s.charging?.active ? C.OccupancyDetected.OCCUPANCY_DETECTED : C.OccupancyDetected.OCCUPANCY_NOT_DETECTED;
+    const on = isCharging(s);
+    return on === null ? null : on ? C.OccupancyDetected.OCCUPANCY_DETECTED : C.OccupancyDetected.OCCUPANCY_NOT_DETECTED;
   }
 
   update(s: Summary): void {
@@ -548,11 +625,15 @@ export class LiftgateAccessory extends CarAccessory {
     super(platform, accessory, label);
     const { C } = this;
     this.svc = this.service(this.S.GarageDoorOpener, label);
-    this.svc.getCharacteristic(C.CurrentDoorState).onGet(() => this.currentState(this.s));
+    this.svc.getCharacteristic(C.CurrentDoorState).onGet(() => this.known(this.currentState(this.s)));
     this.control(this.svc.getCharacteristic(C.TargetDoorState))
-      .onGet(() => this.targetState(this.s))
+      .onGet(() => this.known(this.targetState(this.s)))
       .onSet((v) => this.setTarget(v));
-    this.svc.getCharacteristic(C.ObstructionDetected).onGet(() => false);
+    // HomeKit wants this one on every garage door. The car reports no obstruction, only a refused command
+    this.svc.getCharacteristic(C.ObstructionDetected).onGet(() => {
+      this.known(this.actual(this.s));
+      return false;
+    });
   }
 
   private actual(s: Summary): number | null {
@@ -560,16 +641,16 @@ export class LiftgateAccessory extends CarAccessory {
     return s.trunk_open === true ? C.TargetDoorState.OPEN : s.trunk_open === false ? C.TargetDoorState.CLOSED : null;
   }
 
-  private targetState(s: Summary): number {
-    return this.target.target(this.actual(s)) ?? this.actual(s) ?? this.C.TargetDoorState.CLOSED;
+  private targetState(s: Summary): number | null {
+    return this.target.target(this.actual(s));
   }
 
-  private currentState(s: Summary): number {
+  private currentState(s: Summary): number | null {
     const { C } = this;
     const a = this.actual(s);
     const t = this.targetState(s);
     if (a === null) {
-      return C.CurrentDoorState.STOPPED;
+      return null;
     }
     if (a !== t) {
       return t === C.TargetDoorState.OPEN ? C.CurrentDoorState.OPENING : C.CurrentDoorState.CLOSING;
@@ -577,10 +658,10 @@ export class LiftgateAccessory extends CarAccessory {
     return a === C.TargetDoorState.OPEN ? C.CurrentDoorState.OPEN : C.CurrentDoorState.CLOSED;
   }
 
-  private setTarget(v: CharacteristicValue): void {
+  private setTarget(v: CharacteristicValue): Promise<void> {
     const open = v === this.C.TargetDoorState.OPEN;
     this.target.set(v as number);
-    this.send(open ? OP.liftgateOpen : OP.liftgateClose, open ? 'open the liftgate' : 'close the liftgate', (ok) => {
+    return this.send(open ? OP.liftgateOpen : OP.liftgateClose, open ? 'open the liftgate' : 'close the liftgate', (ok) => {
       if (!ok) {
         this.target.clear();
       }
@@ -589,7 +670,7 @@ export class LiftgateAccessory extends CarAccessory {
   }
 
   update(s: Summary): void {
-    this.svc.updateCharacteristic(this.C.TargetDoorState, this.targetState(s));
+    this.push(this.svc, this.C.TargetDoorState, this.targetState(s));
     this.push(this.svc, this.C.CurrentDoorState, this.currentState(s), (v) => `liftgate ${DOOR_NAMES[Number(v)] ?? v}`);
   }
 }
@@ -603,13 +684,13 @@ export class DoorsAccessory extends CarAccessory {
   constructor(platform: OpenLinkoPlatform, accessory: PlatformAccessory, label: string) {
     super(platform, accessory, label);
     this.svc = this.service(this.S.ContactSensor, label);
-    this.svc.getCharacteristic(this.C.ContactSensorState).onGet(() => this.state(this.s));
+    this.svc.getCharacteristic(this.C.ContactSensorState).onGet(() => this.known(this.state(this.s)));
   }
 
-  private state(s: Summary): number {
+  private state(s: Summary): number | null {
     const { C } = this;
-    const open = anyDoorOpen(s.doors) || s.trunk_open === true;
-    return open ? C.ContactSensorState.CONTACT_NOT_DETECTED : C.ContactSensorState.CONTACT_DETECTED;
+    const open = s.trunk_open === true ? true : anyDoorOpen(s.doors);
+    return open === null ? null : open ? C.ContactSensorState.CONTACT_NOT_DETECTED : C.ContactSensorState.CONTACT_DETECTED;
   }
 
   update(s: Summary): void {
@@ -624,34 +705,40 @@ export class DoorsAccessory extends CarAccessory {
 /** "Car at home": an occupancy sensor fed by OpenLinko's location feature + a home geofence. */
 export class PresenceAccessory extends CarAccessory {
   private readonly svc: Service;
-  private home: boolean | null = null;
+  private home: boolean | null = null;   // from the last run until there is a position: only to judge the edge of the circle
+  private seenAt = 0;                    // when OpenLinko last gave a position
 
   constructor(platform: OpenLinkoPlatform, accessory: PlatformAccessory, label: string,
     private readonly fence: { lat: number; lng: number; radius: number }) {
     super(platform, accessory, label);
     this.svc = this.service(this.S.OccupancySensor, label);
-    this.svc.getCharacteristic(this.C.OccupancyDetected).onGet(() => this.state());
+    this.svc.getCharacteristic(this.C.OccupancyDetected).onGet(() => this.known(this.state()));
     if (typeof accessory.context.home === 'boolean') {
       this.home = accessory.context.home;
     }
   }
 
-  private state(): number {
+  private state(): number | null {
     const { C } = this;
-    return this.home ? C.OccupancyDetected.OCCUPANCY_DETECTED : C.OccupancyDetected.OCCUPANCY_NOT_DETECTED;
+    return Date.now() - this.seenAt > UNSEEN_MS ? null : this.home ? C.OccupancyDetected.OCCUPANCY_DETECTED : C.OccupancyDetected.OCCUPANCY_NOT_DETECTED;
   }
 
   updateLocation(loc: Location): void {
     const next = atHome(loc, this.fence, this.home);
-    if (next === null || next === this.home) {
-      return;
+    if (next !== null) {
+      this.seenAt = Date.now();
+      if (this.home !== null && next !== this.home) {
+        this.platform.log.info(`${this.label}: ${next ? 'the car is home' : 'the car left home'}`);
+      }
+      this.home = next;
+      this.accessory.context.home = next;
     }
-    if (this.home !== null) {
-      this.platform.log.info(`${this.label}: ${next ? 'the car is home' : 'the car left home'}`);
-    }
-    this.home = next;
-    this.accessory.context.home = next;
-    this.svc.updateCharacteristic(this.C.OccupancyDetected, this.state());
+    this.show();
+  }
+
+  /** Also called when there is no position, so an old one doesn't stay on show. */
+  show(): void {
+    this.push(this.svc, this.C.OccupancyDetected, this.state());
   }
 
   update(): void {

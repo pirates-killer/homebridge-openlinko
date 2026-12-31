@@ -13,7 +13,8 @@
 | `src/geo.ts` | `parseLatLng()`: coordinates and map links → lat/lng (local parsing only) |
 | `homebridge-ui/` | the settings page: `server.js` (backend: Test connection, car location, paste parsing) and `public/` (page + map) |
 | `scripts/copy-vendor.mjs` | bundles Leaflet into the settings page and stamps the script cache-buster |
-| `test/` | `node:test` unit tests, plus a fake OpenLinko server for the client |
+| `test/` | `node:test` unit tests, with a fake OpenLinko server and a fake Homebridge that keeps its accessories between restarts |
+| `.github/workflows/homebridge-checks.yml` | [Homebridge's own checks](https://github.com/homebridge/plugins/blob/latest/CHECKS.md), on every push |
 
 ## Build and test
 
@@ -48,6 +49,10 @@ through an SSH tunnel.
 
 - **OpenLinko only.** No CarLinko calls, no CarLinko credentials. Everything goes through
   OpenLinko's API.
+- **Never a guess.** A state the car didn't report is `null`, and Home gets "No Response". `known()` and `push()`
+  in `src/accessories.ts` do this.
+- **Tiles are not removed because of one answer.** See `settleCaps()` in `src/state.ts`.
+- **`errText()` for every error in the log**, not `error.message`: that can quote an address or an answer.
 - **Command allow-list.** `isAllowedOp()` in `src/state.ts`. Engine start/stop stays off it.
 - **Privacy.** No VIN, plate or coordinates in logs. Accessory IDs come from a one-way hash of the VIN.
 - **Map tiles** follow the OSMF Tile Usage Policy (see `THIRD-PARTY-NOTICES.md`). Don't add a
@@ -56,7 +61,7 @@ through an SSH tunnel.
 ## Releasing
 
 1. Bump `version` in `package.json` and add its `CHANGELOG.md` section.
-2. Merge to `main` (CI must be green).
+2. Merge to `main` (CI must be green, and the *Homebridge Checks* run must say that all checks passed).
 3. On GitHub, publish a release with tag `v<version>` (target `main`) and paste that `CHANGELOG.md` section as the notes. The Homebridge UI shows these notes in its update dialog.
 4. The `publish` workflow checks the tag matches `package.json`, then publishes to npm with provenance via npm Trusted Publishing (no token or 2FA prompt). A version that is already on npm is skipped.
 
